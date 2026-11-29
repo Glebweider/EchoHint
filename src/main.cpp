@@ -13,6 +13,7 @@
 #include "core/Settings.h"
 #include "ui/OverlayUI.h"
 #include "ui/Widgets.h"
+#include "ui/panels/ScreenCapture.h"
 #include "ui/panels/WidgetPanel.h"
 
 using namespace ImGui;
@@ -220,13 +221,14 @@ static void UpdateOverlayRegion(HWND window) {
 }
 
 static void SetOverlayOpacity(HWND visual, const UiState& state) {
-	const float opacity = state.showMain ? 1.0f : clamp(state.opacity, 0.0f, 1.0f);
+	const float opacity = state.showMain ? 1.0f : clamp(state.opacity, 0.35f, 1.0f);
 	SetLayeredWindowAttributes(visual, 0, static_cast<BYTE>(opacity * 255.0f + 0.5f), LWA_ALPHA);
 }
 
 // точка входа приложения WinMain
 int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 	ImGui_ImplWin32_EnableDpiAwareness();
+	CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
 	HWND window = CreateOverlayWindow(application);
 	if (!window) {
@@ -242,6 +244,8 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 		return 1;
 	}
 
+	SetCaptureDevice(graphics.device);
+
 	IMGUI_CHECKVERSION();
 	CreateContext();
 
@@ -253,7 +257,6 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 	LoadInterfaceFont();
 	SetupOverlayStyle();
 
-	// The visual stays click-through. Its owned input window only covers interactive items.
 	HWND inputWindow = CreateOverlayWindow(application, window);
 	if (!inputWindow || !SetLayeredWindowAttributes(inputWindow, 0, 1, LWA_ALPHA)) {
 		MessageBoxW(window, L"Не удалось создать окно ввода.", L"EchoHint", MB_ICONERROR);
@@ -261,6 +264,7 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 		DestroyWindow(window);
 		return 1;
 	}
+
 	ImGui_ImplWin32_Init(inputWindow);
 	ImGui_ImplDX11_Init(graphics.device, graphics.context);
 
@@ -299,6 +303,13 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 				state.showMain = !state.showMain;
 				MarkSettingsChanged();
 				continue;
+			}
+			if (!hotkeyReady)
+				state.showMain = true;
+			if (state.showMain != previousShowMain || state.opacity != previousOpacity) {
+				SetOverlayOpacity(window, state);
+				previousShowMain = state.showMain;
+				previousOpacity = state.opacity;
 			}
 
 			TranslateMessage(&message);
@@ -340,6 +351,9 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 	}
 
 	FlushSettings(state);
+	for (AttachedImage& img : state.pendingImages) {
+		ReleaseAttachedImage(img);
+	}
 
 	ImGui_ImplDX11_Shutdown();
 	ImGui_ImplWin32_Shutdown();

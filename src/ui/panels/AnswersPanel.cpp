@@ -1,4 +1,5 @@
 ﻿#include "WidgetPanel.h"
+#include "core/AppOptions.h"
 #include "core/Settings.h"
 #include "imgui_internal.h"
 #include "ui/MonitorArea.h"
@@ -6,14 +7,19 @@
 #include "ui/Widgets.h"
 #include <string>
 #include <vector>
+#include "ScreenCapture.h"
+
 
 using namespace ImGui;
 using namespace WidgetPanel;
 using namespace std;
 
+
 namespace {
 	constexpr float kPromptBarHeight = 30.0f;
 	constexpr float kComposerHeight = 51.0f;
+	constexpr float kChipHeight = 36.0f;
+	constexpr float kChipGap = 6.0f;
 	constexpr float kActionBtnWidth = 36.0f;
 	constexpr float kActionBtnHeight = 30.0f;
 	constexpr float kActionBtnRounding = 12.0f;
@@ -178,12 +184,114 @@ namespace {
 		return clicked;
 	}
 
-	void DrawComposer() {
+	float CalcAttachmentsHeight(const UiState& state, float availableWidth) {
+		if (state.pendingImages.empty())
+			return 0.0f;
+
+		int rows = 1;
+		float currentX = 0.0f;
+		for (const AttachedImage& img : state.pendingImages) {
+			const float leftPad = img.texture ? 38.0f : 8.0f;
+			const float chipWidth = GetFont()->CalcTextSizeA(14.0f, FLT_MAX, 0.0f, img.name.c_str()).x + leftPad +
+				24.0f;
+			if (currentX > 0.0f && currentX + chipWidth > availableWidth) {
+				++rows;
+				currentX = 0.0f;
+			}
+			currentX += chipWidth + kChipGap;
+		}
+
+		return 8.0f + rows * kChipHeight + (rows - 1) * kChipGap;
+	}
+
+	float DrawAttachmentsBar(UiState& state, ImVec2 pos, float availableWidth) {
+		if (state.pendingImages.empty())
+			return 0.0f;
+
+		ImDrawList* draw = GetWindowDrawList();
+		const ImDrawListFlags oldFlags = draw->Flags;
+		draw->Flags |= ImDrawListFlags_AntiAliasedLines | ImDrawListFlags_AntiAliasedFill;
+
+		float x = pos.x + 10.0f;
+		float y = pos.y + 8.0f;
+		const float maxX = pos.x + 10.0f + availableWidth;
+
+		for (size_t i = 0; i < state.pendingImages.size(); ++i) {
+			const AttachedImage& img = state.pendingImages[i];
+			PushID(static_cast<int>(i));
+
+			const float leftPad = img.texture ? 38.0f : 8.0f;
+			const float chipWidth = GetFont()->CalcTextSizeA(14.0f, FLT_MAX, 0.0f, img.name.c_str()).x + leftPad +
+				24.0f;
+			if (x > pos.x + 10.0f && x + chipWidth > maxX) {
+				x = pos.x + 10.0f;
+				y += kChipHeight + kChipGap;
+			}
+
+			const ImVec2 chipPos = {x, y};
+			draw->AddRectFilled(chipPos, {chipPos.x + chipWidth, chipPos.y + kChipHeight}, IM_COL32(16, 185, 129, 28),
+								8.0f);
+			draw->AddRect(chipPos, {chipPos.x + chipWidth, chipPos.y + kChipHeight}, IM_COL32(16, 185, 129, 75), 8.0f);
+
+			if (img.texture) {
+				draw->AddImageRounded(
+					reinterpret_cast<ImTextureID>(img.texture),
+					{chipPos.x + 4.0f, chipPos.y + 4.0f},
+					{chipPos.x + 32.0f, chipPos.y + 32.0f},
+					{0.0f, 0.0f}, {1.0f, 1.0f}, IM_COL32_WHITE, 5.0f
+				);
+			}
+
+			draw->AddText(GetFont(), 14.0f, {chipPos.x + leftPad, chipPos.y + 11.0f}, IM_COL32(167, 243, 208, 255),
+						img.name.c_str());
+
+			SetCursorScreenPos(chipPos);
+			InvisibleButton("##preview_img", {chipWidth - 20.0f, kChipHeight});
+			RegisterInputItem();
+
+			if (IsItemHovered() && img.texture) {
+				const float scale = std::min(1.0f, 280.0f / static_cast<float>(img.width));
+				BeginTooltip();
+				Image(img.texture, {img.width * scale, img.height * scale});
+				EndTooltip();
+			}
+
+			SetCursorScreenPos({chipPos.x + chipWidth - 20.0f, chipPos.y});
+			const bool removed = InvisibleButton("##remove_img", {20.0f, kChipHeight});
+			RegisterInputItem();
+
+			const bool hovered = IsItemHovered();
+			if (hovered)
+				SetMouseCursor(ImGuiMouseCursor_Hand);
+
+			const ImVec2 xCenter = {chipPos.x + chipWidth - 11.0f, chipPos.y + kChipHeight * 0.5f};
+			const ImU32 xColor = hovered ? IM_COL32(255, 255, 255, 255) : IM_COL32(52, 211, 153, 210);
+			draw->AddLine({xCenter.x - 3.5f, xCenter.y - 3.5f}, {xCenter.x + 3.5f, xCenter.y + 3.5f}, xColor, 1.4f);
+			draw->AddLine({xCenter.x + 3.5f, xCenter.y - 3.5f}, {xCenter.x - 3.5f, xCenter.y + 3.5f}, xColor, 1.4f);
+
+			if (removed) {
+				ReleaseAttachedImage(state.pendingImages[i]);
+				state.pendingImages.erase(state.pendingImages.begin() + static_cast<ptrdiff_t>(i));
+				PopID();
+				break;
+			}
+
+			x += chipWidth + kChipGap;
+			PopID();
+		}
+
+		draw->Flags = oldFlags;
+		return (y - pos.y) + kChipHeight;
+	}
+
+	void DrawComposer(UiState& state) {
 		const ImVec2 pos = GetCursorScreenPos();
-		const float right = GetWindowPos().x + GetWindowWidth();
+		const float windowWidth = GetWindowWidth();
+		const float right = GetWindowPos().x + windowWidth;
 		GetWindowDrawList()->AddLine(pos, {right, pos.y}, IM_COL32(255, 255, 255, 18));
 
-		const float rowY = pos.y + 11.0f;
+		const float attachmentsHeight = DrawAttachmentsBar(state, pos, windowWidth - 20.0f);
+		const float rowY = pos.y + attachmentsHeight + 11.0f;
 		const float inputLeft = pos.x + 52.0f;
 		const float sendX = right - 46.0f;
 		const float inputWidth = sendX - 6.0f - inputLeft;
@@ -197,9 +305,10 @@ namespace {
 		const bool enterPressed = DrawPromptInput({inputLeft, rowY}, inputWidth, promptBuffer, sizeof(promptBuffer));
 		const bool sendClicked = DrawSendButton({sendX, rowY});
 
-		if ((enterPressed || sendClicked) && promptBuffer[0] != '\0') {
-			// TODO: отправка запроса promptBuffer
+		if ((enterPressed || sendClicked) && (promptBuffer[0] != '\0' || !state.pendingImages.empty())) {
+			// TODO: отправка запроса promptBuffer и state.pendingImages в нейросеть
 			promptBuffer[0] = '\0';
+			state.pendingImages.clear();
 		}
 	}
 }
@@ -212,13 +321,14 @@ void DrawAnswersPanel(UiState& state) {
 
 	if (BeginWidgetPanel("Ответы ИИ", anchor, pivot, size, state.showMain)) {
 		const bool wasOpen = state.showAnswers;
-		Header("Ответы нейросети", "2.5-flash", state.showAnswers, false);
+		Header("Ответы нейросети", GetAiModel(state.modelIndex).badge, state.showAnswers, false);
 		if (wasOpen != state.showAnswers)
 			MarkSettingsChanged();
 
 		DrawPromptBar(kDemoPrompt);
 
-		if (BeginBody("##answers", -kComposerHeight)) {
+		const float attachmentsHeight = CalcAttachmentsHeight(state, GetWindowWidth() - 20.0f);
+		if (BeginBody("##answers", -(kComposerHeight + attachmentsHeight))) {
 			for (size_t i = 0; i < kDemoAnswers.size(); ++i) {
 				if (i > 0)
 					Dummy({0.0f, 8.0f});
@@ -228,7 +338,7 @@ void DrawAnswersPanel(UiState& state) {
 		}
 		EndChild();
 
-		DrawComposer();
+		DrawComposer(state);
 	}
 
 	EndWidgetPanel();

@@ -8,16 +8,28 @@
 #include <cfloat>
 #include <cmath>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
+#include "core/AppOptions.h"
+
 
 using namespace ImGui;
 using namespace std;
 
+
 namespace {
 	vector<AudioSource> applications;
 	vector<AudioSource> outputDevices;
+
+
+	void DrawSectionDivider() {
+		Dummy({0.0f, 6.0f});
+		const ImVec2 pos = GetCursorScreenPos();
+		GetWindowDrawList()->AddLine(pos, {pos.x + GetContentRegionAvail().x, pos.y}, IM_COL32(34, 36, 43, 255));
+		Dummy({0.0f, 6.0f});
+	}
 
 	void DragHandleIcon(const char* id, float size) {
 		InvisibleButton(id, {size, size});
@@ -349,6 +361,340 @@ namespace {
 
 		SameLine(0, 10);
 	}
+
+	bool DrawComboBox(const char* id, const char* preview, float width) {
+		const bool clicked = InvisibleButton(id, {width, 28.0f});
+		const ImVec2 start = GetItemRectMin();
+		const ImVec2 end = GetItemRectMax();
+		ImDrawList* draw = GetWindowDrawList();
+
+		draw->AddRectFilled(start, end,
+							IsItemHovered() ? IM_COL32(20, 22, 29, 255) : IM_COL32(10, 11, 15, 255), 10.0f);
+		draw->AddRect(start, end, IM_COL32(45, 48, 57, 255), 10.0f);
+
+		constexpr float fontSize = 17.0f;
+		const float textHeight = GetFont()->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, preview).y;
+		const float textY = round(start.y + (28.0f - textHeight) * 0.5f) - 1.0f;
+
+		draw->PushClipRect(start, {end.x - 24.0f, end.y}, true);
+		draw->AddText(GetFont(), fontSize, {start.x + 10.0f, textY}, IM_COL32(221, 226, 233, 255), preview);
+		draw->PopClipRect();
+		DrawArrow({end.x - 13.0f, start.y + 14.0f}, IM_COL32(148, 158, 174, 255), false);
+
+		if (IsItemHovered())
+			SetMouseCursor(ImGuiMouseCursor_Hand);
+
+		return clicked;
+	}
+
+	template <typename T> float CalcComboWidth(span<const T> items, float minWidth = 0.0f) {
+		float maxTextWidth = 0.0f;
+		for (const T& item : items) {
+			const float w = GetFont()->CalcTextSizeA(17.0f, FLT_MAX, 0.0f, item.label).x;
+			maxTextWidth = max(maxTextWidth, w);
+		}
+		return max(minWidth, ceil(maxTextWidth + 38.0f));
+	}
+
+	template <typename T> void DrawSelectPopup(const char* popupId, ImVec2 anchor, float width, span<const T> items,
+												int& currentIndex) {
+		SetNextWindowPos(anchor);
+		SetNextWindowSize({width, 0.0f});
+
+		if (BeginPopup(popupId, ImGuiWindowFlags_NoMove)) {
+			RegisterInputWindow();
+			for (size_t i = 0; i < items.size(); ++i) {
+				const int idx = static_cast<int>(i);
+				PushID(idx);
+				if (DrawMenuRow(items[i].label, "", currentIndex == idx)) {
+					currentIndex = idx;
+					MarkSettingsChanged();
+					CloseCurrentPopup();
+				}
+				PopID();
+			}
+			EndPopup();
+		}
+	}
+
+	void DrawEyeIcon(ImVec2 start, ImU32 color, bool open) {
+		ImDrawList* draw = GetWindowDrawList();
+		const ImDrawListFlags oldFlags = draw->Flags;
+		draw->Flags |= ImDrawListFlags_AntiAliasedLines | ImDrawListFlags_AntiAliasedFill;
+
+		auto pt = [start](float x, float y) { return ImVec2(start.x + x, start.y + y); };
+
+		draw->AddBezierQuadratic(pt(0.5f, 6.0f), pt(6.0f, 1.0f), pt(11.5f, 6.0f), color, 1.3f);
+		draw->AddBezierQuadratic(pt(0.5f, 6.0f), pt(6.0f, 11.0f), pt(11.5f, 6.0f), color, 1.3f);
+		draw->AddCircleFilled(pt(6.0f, 6.0f), 1.8f, color, 12);
+
+		if (!open)
+			draw->AddLine(pt(1.5f, 10.5f), pt(10.5f, 1.5f), color, 1.4f);
+
+		draw->Flags = oldFlags;
+	}
+
+	bool DrawRadioRow(const char* label, bool selected) {
+		const float width = GetContentRegionAvail().x;
+		const bool clicked = InvisibleButton(label, {width, 28.0f});
+		const ImVec2 start = GetItemRectMin();
+		const ImVec2 end = GetItemRectMax();
+		ImDrawList* draw = GetWindowDrawList();
+
+		const ImDrawListFlags oldFlags = draw->Flags;
+		draw->Flags |= ImDrawListFlags_AntiAliasedLines | ImDrawListFlags_AntiAliasedFill;
+
+		if (selected || IsItemHovered())
+			draw->AddRectFilled(start, end, IM_COL32(255, 255, 255, selected ? 15 : 8), 10.0f);
+
+		const ImVec2 circleCenter = {start.x + 14.0f, (start.y + end.y) * 0.5f};
+		draw->AddCircle(circleCenter, 6.0f, selected ? IM_COL32(226, 232, 240, 255) : IM_COL32(100, 116, 139, 255), 24,
+						1.3f);
+		if (selected)
+			draw->AddCircleFilled(circleCenter, 3.0f, IM_COL32(226, 232, 240, 255), 16);
+
+		draw->Flags = oldFlags;
+		DrawPanelText({start.x + 28.0f, start.y + 7.0f}, label, 12.0f, IM_COL32(226, 232, 240, 255));
+
+		if (IsItemHovered())
+			SetMouseCursor(ImGuiMouseCursor_Hand);
+
+		return clicked;
+	}
+
+	void DrawApiKeySection(UiState& state) {
+		static bool showKey = false;
+		const bool hasKey = strlen(state.apiKey) >= 8;
+
+		const ImVec2 rowPos = GetCursorScreenPos();
+		const float availWidth = GetContentRegionAvail().x;
+		DrawPanelText(rowPos, "API Key нейросети", 12.0f, IM_COL32(203, 213, 225, 255));
+
+		const char* statusText = hasKey ? "Активен" : "Не задан";
+		const ImU32 statusColor = hasKey ? IM_COL32(52, 211, 153, 255) : IM_COL32(251, 191, 36, 255);
+		const float statusWidth = GetFont()->CalcTextSizeA(13.0f, FLT_MAX, 0, statusText).x;
+		GetWindowDrawList()->AddText(GetFont(), 13.0f, {rowPos.x + availWidth - statusWidth, rowPos.y}, statusColor,
+									statusText);
+		Dummy({0.0f, 20.0f});
+
+		const float eyeBtnWidth = 32.0f;
+		const float inputWidth = availWidth - eyeBtnWidth - 6.0f;
+
+		SetNextItemWidth(inputWidth);
+		PushStyleVar(ImGuiStyleVar_FrameRounding, 10.0f);
+		PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+		PushStyleVar(ImGuiStyleVar_FramePadding, {10.0f, 6.0f});
+		PushStyleColor(ImGuiCol_FrameBg, IM_COL32(10, 11, 15, 255));
+		PushStyleColor(ImGuiCol_Border, IM_COL32(45, 48, 57, 255));
+
+		ImGuiInputTextFlags inputFlags = showKey ? ImGuiInputTextFlags_None : ImGuiInputTextFlags_Password;
+		if (InputTextWithHint("##api_key", "AIzaSy... / sk-...", state.apiKey, sizeof(state.apiKey), inputFlags))
+			MarkSettingsChanged();
+
+		PopStyleColor(2);
+		PopStyleVar(3);
+
+		SameLine(0.0f, 6.0f);
+		if (InvisibleButton("##toggle_key_eye", {eyeBtnWidth, 28.0f}))
+			showKey = !showKey;
+
+		const ImVec2 eyeMin = GetItemRectMin();
+		const ImVec2 eyeMax = GetItemRectMax();
+		GetWindowDrawList()->AddRectFilled(eyeMin, eyeMax,
+											IM_COL32(255, 255, 255, IsItemHovered() ? 38 : 15), 10.0f);
+		DrawEyeIcon({eyeMin.x + 10.0f, eyeMin.y + 8.0f}, IM_COL32(203, 213, 225, 255), showKey);
+		if (IsItemHovered())
+			SetMouseCursor(ImGuiMouseCursor_Hand);
+	}
+
+	void DrawOpacitySlider(UiState& state) {
+		const ImVec2 rowPos = GetCursorScreenPos();
+		const float availWidth = GetContentRegionAvail().x;
+		DrawPanelText(rowPos, "Прозрачность виджетов", 12.0f, IM_COL32(148, 163, 184, 255));
+
+		const string pctText = to_string(static_cast<int>(round(state.opacity * 100.0f))) + "%";
+		const float pctWidth = GetFont()->CalcTextSizeA(14.0f, FLT_MAX, 0, pctText.c_str()).x;
+		GetWindowDrawList()->AddText(GetFont(), 14.0f, {rowPos.x + availWidth - pctWidth, rowPos.y},
+									IM_COL32(226, 232, 240, 255), pctText.c_str());
+		Dummy({0.0f, 18.0f});
+
+		constexpr float minOpacity = 0.35f;
+		constexpr float maxOpacity = 1.0f;
+		constexpr float trackHeight = 4.0f;
+		constexpr float knobRadius = 6.0f;
+
+		InvisibleButton("##opacity_slider", {availWidth, 16.0f});
+		RegisterInputItem();
+
+		if (IsItemActive()) {
+			const float usableWidth = availWidth - knobRadius * 2.0f;
+			const float t = clamp((GetMousePos().x - GetItemRectMin().x - knobRadius) / usableWidth, 0.0f, 1.0f);
+			const float nextOpacity = round((minOpacity + t * (maxOpacity - minOpacity)) * 100.0f) / 100.0f;
+
+			if (nextOpacity != state.opacity) {
+				state.opacity = nextOpacity;
+				MarkSettingsChanged();
+			}
+		}
+
+		const ImVec2 start = GetItemRectMin();
+		const float centerY = start.y + 8.0f;
+		const float t = clamp((state.opacity - minOpacity) / (maxOpacity - minOpacity), 0.0f, 1.0f);
+		const float knobX = start.x + knobRadius + t * (availWidth - knobRadius * 2.0f);
+
+		ImDrawList* draw = GetWindowDrawList();
+		const ImDrawListFlags oldFlags = draw->Flags;
+		draw->Flags |= ImDrawListFlags_AntiAliasedFill | ImDrawListFlags_AntiAliasedLines;
+
+		draw->AddRectFilled(
+			{start.x, centerY - trackHeight * 0.5f},
+			{start.x + availWidth, centerY + trackHeight * 0.5f},
+			IM_COL32(255, 255, 255, 30),
+			99.0f
+		);
+		draw->AddCircleFilled(
+			{knobX, centerY},
+			knobRadius,
+			(IsItemHovered() || IsItemActive()) ? IM_COL32(255, 255, 255, 255) : IM_COL32(226, 232, 240, 255),
+			16
+		);
+
+		draw->Flags = oldFlags;
+		if (IsItemHovered() || IsItemActive())
+			SetMouseCursor(ImGuiMouseCursor_Hand);
+	}
+
+	void DrawSettingsPopover(UiState& state, ImVec2 buttonEnd) {
+		static double openedAt = 0.0;
+		if (!IsPopupOpen("##settings_menu")) {
+			openedAt = GetTime();
+			return;
+		}
+
+		float progress = clamp(static_cast<float>((GetTime() - openedAt) / 0.16), 0.0f, 1.0f);
+		const float remaining = 1.0f - progress;
+		const float offsetY = 8.0f * remaining * remaining * remaining;
+
+		constexpr float menuWidth = 340.0f;
+		SetNextWindowPos({buttonEnd.x - menuWidth, buttonEnd.y + 8.0f - offsetY});
+		SetNextWindowSize({menuWidth, 0.0f}, ImGuiCond_Always);
+
+		ImGuiStyle& style = GetStyle();
+		const ImGuiStyle oldStyle = style;
+
+		style.PopupRounding = 16.0f;
+		style.PopupBorderSize = 1.0f;
+		style.WindowPadding = {14.0f, 12.0f};
+		style.ItemSpacing = {0.0f, 4.0f};
+		style.Colors[ImGuiCol_PopupBg] = ColorConvertU32ToFloat4(IM_COL32(18, 20, 28, 250));
+		style.Colors[ImGuiCol_Border] = ColorConvertU32ToFloat4(IM_COL32(34, 36, 43, 255));
+
+		if (BeginPopup("##settings_menu", ImGuiWindowFlags_NoMove)) {
+			RegisterInputWindow();
+			const float availWidth = GetContentRegionAvail().x;
+
+			const ImVec2 headerPos = GetCursorScreenPos();
+			GetWindowDrawList()->AddText(GetFont(), 16.0f, headerPos, IM_COL32(241, 245, 249, 255),
+										"Настройки оверлея и API");
+
+			SetCursorScreenPos({headerPos.x + availWidth - 20.0f, headerPos.y - 2.0f});
+			if (InvisibleButton("##close_settings", {20.0f, 20.0f}))
+				CloseCurrentPopup();
+
+			GetWindowDrawList()->AddText(GetFont(), 15.0f, {headerPos.x + availWidth - 15.0f, headerPos.y},
+										IsItemHovered() ? IM_COL32(255, 255, 255, 255) : IM_COL32(148, 163, 184, 255),
+										"✕");
+			if (IsItemHovered())
+				SetMouseCursor(ImGuiMouseCursor_Hand);
+
+			SetCursorScreenPos({headerPos.x, headerPos.y + 24.0f});
+			DrawSectionDivider();
+
+			// API Key
+			DrawApiKeySection(state);
+			Dummy({0.0f, 6.0f});
+
+			// Модель ИИ и Перевод речи
+			const float colWidth = (availWidth - 8.0f) * 0.5f;
+			const ImVec2 gridStart = GetCursorScreenPos();
+
+			DrawPanelText(gridStart, "Модель ИИ", 11.0f, IM_COL32(148, 163, 184, 255));
+			SetCursorScreenPos({gridStart.x, gridStart.y + 16.0f});
+
+			if (DrawComboBox("##model_combo", GetAiModel(state.modelIndex).label, colWidth))
+				OpenPopup("##model_select");
+			const ImVec2 modelAnchor = {GetItemRectMin().x, GetItemRectMax().y + 4.0f};
+
+			DrawPanelText({gridStart.x + colWidth + 8.0f, gridStart.y}, "Перевод", 11.0f,IM_COL32(148, 163, 184, 255));
+			SetCursorScreenPos({gridStart.x + colWidth + 8.0f, gridStart.y + 16.0f});
+
+			if (DrawComboBox("##trans_combo", GetTranslationOption(state.translationIndex).label, colWidth))
+				OpenPopup("##trans_select");
+			const ImVec2 transAnchor = {GetItemRectMin().x, GetItemRectMax().y + 4.0f};
+
+			DrawSelectPopup("##model_select", modelAnchor, colWidth, GetAiModels(), state.modelIndex);
+			DrawSelectPopup("##trans_select", transAnchor, colWidth, GetTranslationOptions(), state.translationIndex);
+
+			DrawSectionDivider();
+
+			// Режим при скрытом оверлее
+			DrawPanelText(GetCursorScreenPos(), "Режим при скрытом оверлее", 11.0f, IM_COL32(148, 163, 184, 255));
+			Dummy({0.0f, 18.0f});
+
+			if (DrawRadioRow("Только просмотр (клики сквозь)", state.pinnedMode == PinnedMode::ViewOnly)) {
+				state.pinnedMode = PinnedMode::ViewOnly;
+				MarkSettingsChanged();
+			}
+			if (DrawRadioRow("Полностью функциональный", state.pinnedMode == PinnedMode::Functional)) {
+				state.pinnedMode = PinnedMode::Functional;
+				MarkSettingsChanged();
+			}
+
+			DrawSectionDivider();
+
+			// Прозрачность виджетов
+			DrawOpacitySlider(state);
+			DrawSectionDivider();
+
+			// Версия клиента и канал обновлений
+			const ImVec2 verPos = GetCursorScreenPos();
+			DrawPanelText(verPos, "Версия клиента", 11.0f, IM_COL32(148, 163, 184, 255));
+			GetWindowDrawList()->AddText(GetFont(), 14.0f, {verPos.x, verPos.y + 15.0f},
+										IM_COL32(226, 232, 240, 255), "v2.4.1 (x64 DirectX 11)");
+
+			const char* checkText = state.checkingUpdates ? "Поиск..." : "Проверить";
+			const float checkBtnWidth = GetFont()->CalcTextSizeA(17.0f, FLT_MAX, 0, checkText).x + 20.0f;
+			SetCursorScreenPos({verPos.x + availWidth - checkBtnWidth, verPos.y + 4.0f});
+
+			if (InvisibleButton("##check_updates", {checkBtnWidth, 26.0f}))
+				state.checkingUpdates = !state.checkingUpdates;
+
+			GetWindowDrawList()->AddRectFilled(GetItemRectMin(), GetItemRectMax(),
+												IM_COL32(255, 255, 255, IsItemHovered() ? 38 : 18), 8.0f);
+			DrawPanelText({GetItemRectMin().x + 10.0f, GetItemRectMin().y + 6.0f}, checkText, 12.0f,
+						IM_COL32(226, 232, 240, 255));
+			if (IsItemHovered())
+				SetMouseCursor(ImGuiMouseCursor_Hand);
+
+			SetCursorScreenPos({verPos.x, verPos.y + 38.0f});
+
+			const ImVec2 chanPos = GetCursorScreenPos();
+			DrawPanelText({chanPos.x, chanPos.y + 6.0f}, "Канал обновлений", 12.0f, IM_COL32(148, 163, 184, 255));
+
+			const float chanWidth = CalcComboWidth(GetUpdateChannels(), 148.0f);
+			SetCursorScreenPos({chanPos.x + availWidth - chanWidth, chanPos.y});
+
+			if (DrawComboBox("##channel_combo", GetUpdateChannel(state.updateChannel).label, chanWidth))
+				OpenPopup("##channel_select");
+			const ImVec2 chanAnchor = {GetItemRectMin().x, GetItemRectMax().y + 4.0f};
+
+			DrawSelectPopup("##channel_select", chanAnchor, chanWidth, GetUpdateChannels(), state.updateChannel);
+
+			EndPopup();
+		}
+
+		style = oldStyle;
+	}
 }
 
 void DrawMainPanel(UiState& state) {
@@ -378,8 +724,9 @@ void DrawMainPanel(UiState& state) {
 
 		DrawToolbarDivider();
 		SetCursorPosY(rowTop + 1);
-		DrawToolbarButton("Выделить", ToolbarIcon::SelectText);
-
+		if (DrawToolbarButton("Выделить", ToolbarIcon::SelectText))
+			state.capturingRegion = true;
+		
 		SameLine(0, 8);
 		if (DrawToolbarButton("Транскрипт", ToolbarIcon::Transcript,
 							state.showTranscript ? ToolbarStyle::Active : ToolbarStyle::Normal)) {
@@ -404,8 +751,12 @@ void DrawMainPanel(UiState& state) {
 						ToolbarStyle::Update, ToolbarMark::BlueDot);
 
 		SameLine(0, 8);
-		DrawToolbarButton("Настройки", ToolbarIcon::Settings,
-						ToolbarStyle::Normal, ToolbarMark::YellowDot);
+		const bool hasApiKey = strlen(state.apiKey) >= 8;
+		const ToolbarMark settingsMark = hasApiKey ? ToolbarMark::BlueDot : ToolbarMark::YellowDot;
+		if (DrawToolbarButton("Настройки", ToolbarIcon::Settings, ToolbarStyle::Normal, settingsMark))
+			OpenPopup("##settings_menu");
+
+		DrawSettingsPopover(state, GetItemRectMax());
 
 		DrawToolbarDivider();
 		SetCursorPosY(rowTop + 1);

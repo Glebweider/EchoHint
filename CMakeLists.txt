@@ -30,8 +30,19 @@ target_include_directories(${PROJECT_NAME} PRIVATE
         ${IMGUI_DIR}/backends
 )
 
-target_link_libraries(${PROJECT_NAME} PRIVATE d3d11 dxgi dwmapi d3dcompiler gdi32 ole32 uuid)
+target_link_libraries(${PROJECT_NAME} PRIVATE
+        d3d11
+        dxgi
+        dwmapi
+        d3dcompiler
+        gdi32
+        ole32
+        uuid
+        crypt32
+        windowscodecs
+)
 
 if(MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE /utf-8)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _HAS_STD_BYTE=0)
 endif()

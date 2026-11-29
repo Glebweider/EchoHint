@@ -3,6 +3,8 @@
 #include <cstring>
 
 using namespace ImGui;
+using namespace std;
+
 
 void DrawArrow(ImVec2 center, ImU32 color, bool open) {
 	ImDrawList* drawing = GetWindowDrawList();
@@ -19,7 +21,7 @@ void DrawArrow(ImVec2 center, ImU32 color, bool open) {
 	drawing->Flags = oldFlags;
 }
 
-static void DrawToolbarIcon(ToolbarIcon icon, ImVec2 start, ImU32 color) {
+void DrawToolbarIcon(ToolbarIcon icon, ImVec2 start, ImU32 color) {
 	ImDrawList* drawing = GetWindowDrawList();
 	auto point = [start](float x, float y) {
 		return ImVec2(start.x + x, start.y + y);
@@ -180,8 +182,8 @@ bool DrawToolbarButton(const char* label, ToolbarIcon icon, ToolbarStyle style, 
 	return clicked;
 }
 
-std::vector<ImRect>& OverlayInputRects() {
-	static std::vector<ImRect> rects;
+vector<ImRect>& OverlayInputRects() {
+	static vector<ImRect> rects;
 	return rects;
 }
 

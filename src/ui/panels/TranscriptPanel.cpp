@@ -5,6 +5,8 @@
 #include "ui/Widgets.h"
 #include <vector>
 
+#include "core/AppOptions.h"
+
 using namespace ImGui;
 using namespace WidgetPanel;
 using namespace std;
@@ -72,7 +74,7 @@ void DrawTranscriptPanel(UiState& state) {
 
 	if (BeginWidgetPanel("Транскрипт", anchor, pivot, size, state.showMain)) {
 		const bool wasOpen = state.showTranscript;
-		Header("Транскрибирование", "EN → RU", state.showTranscript, true);
+		Header("Транскрибирование", GetTranslationOption(state.translationIndex).badge, state.showTranscript, true);
 		if (wasOpen != state.showTranscript)
 			MarkSettingsChanged();
 

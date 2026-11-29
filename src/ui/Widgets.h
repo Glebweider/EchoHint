@@ -17,3 +17,4 @@ std::vector<ImRect>& OverlayInputRects();
 void RegisterInputItem();
 void RegisterInputWindow();
 void DrawMessage(const char* id, const char* text);
+void DrawToolbarIcon(ToolbarIcon icon, ImVec2 start, ImU32 color);

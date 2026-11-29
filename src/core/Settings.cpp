@@ -1,12 +1,14 @@
 ﻿#include <windows.h>
 #include <shlobj.h>
-
 #include "core/Settings.h"
 #include "ui/UiState.h"
-
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <dpapi.h>
+
+#include "AppOptions.h"
+#pragma comment(lib, "crypt32.lib")
 
 namespace fs = std::filesystem;
 using namespace std;
@@ -17,6 +19,7 @@ using SettingsClock = steady_clock;
 
 static bool settingsChanged = false;
 static SettingsClock::time_point saveAfter;
+
 
 // Вызывается в момент изменения любой сохраняемой настройки.
 void MarkSettingsChanged() {
@@ -72,21 +75,94 @@ static const fs::path& GetSettingsPath() {
 	return path;
 }
 
+string ProtectString(string_view plain) {
+	if (plain.empty())
+		return {};
+
+	DATA_BLOB in{static_cast<DWORD>(plain.size()), reinterpret_cast<BYTE*>(const_cast<char*>(plain.data()))};
+	DATA_BLOB out{};
+
+	if (!CryptProtectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out))
+		return {};
+
+	string hex;
+	hex.reserve(out.cbData * 2);
+	constexpr char digits[] = "0123456789ABCDEF";
+	for (DWORD i = 0; i < out.cbData; ++i) {
+		hex.push_back(digits[out.pbData[i] >> 4]);
+		hex.push_back(digits[out.pbData[i] & 0x0F]);
+	}
+
+	LocalFree(out.pbData);
+	return hex;
+}
+
+string UnprotectString(string_view hex) {
+	if (hex.empty() || hex.size() % 2 != 0)
+		return {};
+
+	vector<BYTE> bytes(hex.size() / 2);
+	auto fromHex = [](char c) -> int {
+		if (c >= '0' && c <= '9') return c - '0';
+		if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+		if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+		return -1;
+	};
+
+	for (size_t i = 0; i < bytes.size(); ++i) {
+		const int hi = fromHex(hex[i * 2]);
+		const int lo = fromHex(hex[i * 2 + 1]);
+		if (hi < 0 || lo < 0)
+			return {};
+		bytes[i] = static_cast<BYTE>((hi << 4) | lo);
+	}
+
+	DATA_BLOB in{static_cast<DWORD>(bytes.size()), bytes.data()};
+	DATA_BLOB out{};
+
+	if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out))
+		return {};
+
+	string plain(reinterpret_cast<char*>(out.pbData), out.cbData);
+	LocalFree(out.pbData);
+	return plain;
+}
+
 void LoadSettings(UiState& state) {
 	ifstream file(GetSettingsPath());
 	string line;
 
-	// При первом запуске файла ещё нет.
-	// Тогда поля сохраняют значения, заданные в UiState.h.
 	while (getline(file, line)) {
-		if (line == "showTranscript=1")
-			state.showTranscript = true;
-		if (line == "showTranscript=0")
-			state.showTranscript = false;
-		if (line == "showAnswers=1")
-			state.showAnswers = true;
-		if (line == "showAnswers=0")
-			state.showAnswers = false;
+		const size_t eq = line.find('=');
+		if (eq == string::npos)
+			continue;
+
+		const string key = line.substr(0, eq);
+		const string val = line.substr(eq + 1);
+
+		if (key == "hideApp")
+			state.hideApp = (val == "1");
+		else if (key == "showMain")
+			state.showMain = (val == "1");
+		else if (key == "showTranscript")
+			state.showTranscript = (val == "1");
+		else if (key == "showAnswers")
+			state.showAnswers = (val == "1");
+		else if (key == "opacity")
+			state.opacity = clamp(stof(val), 0.35f, 1.0f);
+		else if (key == "pinnedMode")
+			state.pinnedMode = static_cast<PinnedMode>(clamp(stoi(val), 0, 1));
+		else if (key == "modelIndex")
+			state.modelIndex = clamp(stoi(val), 0, static_cast<int>(GetAiModels().size()) - 1);
+		else if (key == "translationIndex")
+			state.translationIndex = clamp(stoi(val), 0, static_cast<int>(GetTranslationOptions().size()) - 1);
+		else if (key == "updateChannel")
+			state.updateChannel = clamp(stoi(val), 0, static_cast<int>(GetUpdateChannels().size()) - 1);
+		else if (key == "apiKey") {
+			const string decrypted = UnprotectString(val);
+			strncpy_s(state.apiKey, decrypted.c_str(), sizeof(state.apiKey) - 1);
+			state.apiKey[sizeof(state.apiKey) - 1] = '\0';
+		}
 	}
 }
 
@@ -95,16 +171,23 @@ bool SaveSettings(const UiState& state) {
 	if (path.empty())
 		return false;
 
-	// Сначала пишем во временный файл. Если запись сорвётся,
-	// предыдущий settings.ini останется целым.
 	fs::path temporary = path;
 	temporary += L"." + to_wstring(GetCurrentProcessId()) + L".tmp";
 
 	ofstream file(temporary, ios::trunc);
-	if (!file) return false;
+	if (!file)
+		return false;
 
+	file << "hideApp=" << state.hideApp << '\n';
+	file << "showMain=" << state.showMain << '\n';
 	file << "showTranscript=" << state.showTranscript << '\n';
 	file << "showAnswers=" << state.showAnswers << '\n';
+	file << "opacity=" << state.opacity << '\n';
+	file << "pinnedMode=" << static_cast<int>(state.pinnedMode) << '\n';
+	file << "modelIndex=" << state.modelIndex << '\n';
+	file << "translationIndex=" << state.translationIndex << '\n';
+	file << "updateChannel=" << state.updateChannel << '\n';
+	file << "apiKey=" << ProtectString(state.apiKey) << '\n';
 	file.close();
 
 	if (file && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
