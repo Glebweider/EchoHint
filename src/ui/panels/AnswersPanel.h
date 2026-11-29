@@ -1,4 +1,4 @@
 ﻿#pragma once
 
 
-void DrawAnswersPanel();
+void DrawAnswersPanel(UiState& state);

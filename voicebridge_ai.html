@@ -1,0 +1,1094 @@
+<!DOCTYPE html>
+<html lang="ru" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VoiceBridge AI — Модульный Оверлей и Панель Управления (C++ / WebView2)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        /* Минималистичные скроллбары */
+        ::-webkit-scrollbar { width: 4px; height: 4px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); border-radius: 9999px; }
+        ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.28); }
+
+        /* Чистый нейтральный фон рабочей области */
+        .win11-desktop {
+            background-color: #090a0f;
+        }
+
+        /* Базовый стиль плавающих окон WebView2 */
+        .hud-window {
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08);
+            transition: opacity 0.18s ease, border-color 0.18s ease;
+        }
+
+        /* Режим 2 в скрытом состоянии: Только просмотр (прозрачное окно видно, клики проходят сквозь WS_EX_TRANSPARENT) */
+        .pinned-view-only {
+            pointer-events: none !important;
+            opacity: 0.48 !important;
+            border-color: rgba(255, 255, 255, 0.12) !important;
+            box-shadow: none !important;
+        }
+
+        /* Режим 1 в скрытом состоянии: Полностью невидимый */
+        .pinned-invisible {
+            opacity: 0 !important;
+            pointer-events: none !important;
+        }
+
+        /* Анимация живого звука */
+        @keyframes barBounce {
+            0%, 100% { transform: scaleY(0.32); }
+            50% { transform: scaleY(1); }
+        }
+        .wave-bar {
+            transform-origin: bottom;
+            animation: barBounce 0.85s ease-in-out infinite;
+        }
+        .wave-bar:nth-child(2) { animation-delay: 0.15s; }
+        .wave-bar:nth-child(3) { animation-delay: 0.3s; }
+        .wave-bar:nth-child(4) { animation-delay: 0.1s; }
+
+        /* Стилизация ползунков */
+        input[type="range"] {
+            -webkit-appearance: none;
+            background: rgba(255, 255, 255, 0.12);
+            height: 4px;
+            border-radius: 999px;
+        }
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            background: #e2e8f0;
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body class="win11-desktop text-slate-200 font-sans h-screen w-screen overflow-hidden select-none relative">
+
+    <!-- ============================================================================================
+         1. МИНИ-СТАТУС ПРИ СКРЫТОМ ОВЕРЛЕЕ (АНАЛОГ КОМПАКТНОГО HUD DISCORD)
+         Появляется только когда основной оверлей свернут, чтобы развернуть его обратно.
+    ============================================================================================= -->
+    <div id="collapsedHudPill"
+         style="top: 16px; left: 20px;"
+         class="hud-window hidden fixed rounded-full bg-[#12141c]/95 px-3.5 py-1.5 flex items-center gap-2.5 z-50">
+        <div data-drag-target="collapsedHudPill" class="drag-handle flex items-center gap-2 cursor-move">
+            <div class="flex items-end gap-[2px] h-2.5">
+                <span class="wave-bar w-[2px] h-full bg-emerald-400 rounded-full"></span>
+                <span class="wave-bar w-[2px] h-full bg-emerald-400 rounded-full"></span>
+                <span class="wave-bar w-[2px] h-full bg-emerald-400 rounded-full"></span>
+                <span class="wave-bar w-[2px] h-full bg-emerald-400 rounded-full"></span>
+            </div>
+            <span id="collapsedStatusLabel" class="text-xs font-medium text-slate-200 whitespace-nowrap">Zoom.exe</span>
+        </div>
+        <span class="h-3.5 w-[1px] bg-white/10"></span>
+        <button onclick="toggleOverlayState(true)"
+                onmousedown="event.stopPropagation()"
+                class="px-2.5 py-0.5 rounded-full bg-white/15 hover:bg-white/25 text-slate-100 font-medium text-xs transition whitespace-nowrap">
+            Открыть оверлей
+        </button>
+    </div>
+
+    <!-- ============================================================================================
+         2. ЕДИНЫЙ КОМАНДНЫЙ ЦЕНТР ОВЕРЛЕЯ (МЕХАНИКА DISCORD OVERLAY)
+         Объединяет статус, переключатели виджетов, выпадающие Настройки, Обновления и Промпт.
+    ============================================================================================= -->
+    <div id="overlayMasterBar"
+         style="top: 16px; left: 50%; transform: translateX(-50%); background-color: rgba(18, 20, 28, 0.94);"
+         class="hud-window fixed rounded-2xl px-2.5 py-2 flex items-center gap-2 z-50">
+        
+        <!-- Зона перетаскивания панели (ручка слева) -->
+        <div data-drag-target="overlayMasterBar" title="Перетащить панель" class="drag-handle pl-1 pr-1.5 py-1 flex items-center cursor-move text-slate-500 hover:text-slate-300 transition">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor"><circle cx="5" cy="4" r="1.2"/><circle cx="5" cy="8" r="1.2"/><circle cx="5" cy="12" r="1.2"/><circle cx="10" cy="4" r="1.2"/><circle cx="10" cy="8" r="1.2"/><circle cx="10" cy="12" r="1.2"/></svg>
+        </div>
+
+        <!-- Кликабельный выбор целевого приложения (Zoom.exe и др.) -->
+        <div class="relative pr-2 mr-0.5 border-r border-white/10" onmousedown="event.stopPropagation()">
+            <button id="popoverBtn-app" onclick="toggleOverlayMenu('popoverApp', 'popoverBtn-app')"
+                    title="Выбрать приложение для захвата звука (WASAPI)"
+                    class="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/25 hover:border-emerald-400/50 text-slate-100 text-xs font-medium transition whitespace-nowrap cursor-pointer">
+                <div class="flex items-end gap-[2px] h-2.5 shrink-0">
+                    <span class="wave-bar w-[2px] h-full bg-emerald-400 rounded-full"></span>
+                    <span class="wave-bar w-[2px] h-full bg-emerald-400 rounded-full"></span>
+                    <span class="wave-bar w-[2px] h-full bg-emerald-400 rounded-full"></span>
+                </div>
+                <span id="masterStatusLabel" class="font-mono text-emerald-100">Zoom.exe</span>
+                <svg class="w-3 h-3 text-emerald-300/80" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+            </button>
+
+            <!-- Выпадающий список приложений для лока -->
+            <div id="popoverApp"
+                 style="background-color: rgba(18, 20, 28, 0.97);"
+                 class="hud-window hidden absolute top-full mt-2.5 left-0 w-64 rounded-2xl p-2.5 space-y-1 text-xs z-50">
+                <div class="px-2 py-1 text-[11px] font-medium text-slate-400 flex items-center justify-between border-b border-white/[0.07] mb-1">
+                    <span>Целевое приложение (WASAPI)</span>
+                </div>
+                <button onclick="selectTargetApp('Zoom.exe', this)" class="app-option active w-full flex items-center justify-between px-2.5 py-2 rounded-xl bg-white/10 text-slate-100 font-medium transition">
+                    <span class="font-mono">Zoom.exe</span>
+                    <span class="text-[10px] text-emerald-400">Активно</span>
+                </button>
+                <button onclick="selectTargetApp('Discord.exe', this)" class="app-option w-full flex items-center justify-between px-2.5 py-2 rounded-xl hover:bg-white/[0.06] text-slate-300 transition">
+                    <span class="font-mono">Discord.exe</span>
+                    <span class="text-[10px] text-slate-500">PID 14208</span>
+                </button>
+                <button onclick="selectTargetApp('Chrome.exe', this)" class="app-option w-full flex items-center justify-between px-2.5 py-2 rounded-xl hover:bg-white/[0.06] text-slate-300 transition">
+                    <span class="font-mono">Chrome.exe</span>
+                    <span class="text-[10px] text-slate-500">Google Meet</span>
+                </button>
+                <button onclick="selectTargetApp('Teams.exe', this)" class="app-option w-full flex items-center justify-between px-2.5 py-2 rounded-xl hover:bg-white/[0.06] text-slate-300 transition">
+                    <span class="font-mono">Teams.exe</span>
+                    <span class="text-[10px] text-slate-500">PID 8912</span>
+                </button>
+                <div class="border-t border-white/[0.06] mt-1.5 pt-1.5 space-y-1">
+                    <div class="px-2 py-0.5 text-[10px] font-medium text-slate-400">Выбор устройства вывода (Loopback)</div>
+                    <select id="outputDeviceSelect" onchange="selectOutputDevice(this.value)"
+                            class="w-full bg-black/50 border border-white/10 hover:border-white/20 rounded-xl px-2.5 py-1.5 text-[11px] text-slate-200 focus:outline-none cursor-pointer">
+                        <option value="" disabled selected>Устройство вывода...</option>
+                        <option value="Динамики (Realtek Audio)">Динамики (Realtek Audio)</option>
+                        <option value="Наушники (HyperX Cloud)">Наушники (HyperX Cloud)</option>
+                        <option value="CABLE Input (VB-Audio)">CABLE Input (VB-Audio)</option>
+                        <option value="HDMI Output (NVIDIA)">HDMI Output (NVIDIA)</option>
+                    </select>
+                </div>
+            </div>
+        </div>
+
+        <!-- Инструмент: Выделить область экрана для OCR и отправки в ИИ справа -->
+        <button id="screenSelectBtn" onclick="startScreenRegionCapture()" onmousedown="event.stopPropagation()"
+                title="Выделить область текста на экране и сразу отправить в ИИ справа"
+                class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-medium transition whitespace-nowrap cursor-pointer">
+            <svg class="w-3.5 h-3.5 text-slate-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8V6a2 2 0 012-2h2M4 16v2a2 2 0 002 2h2m8-16h2a2 2 0 012 2v2m0 8v2a2 2 0 01-2 2h-2"/></svg>
+            <span>Выделить текст</span>
+        </button>
+
+        <!-- Переключатель виджета: Транскрипт -->
+        <button id="dockBtn-winTranscript" onclick="toggleManagedWindow('winTranscript')" onmousedown="event.stopPropagation()" title="Показать/скрыть виджет транскрибирования"
+                class="dock-btn active flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/10 text-slate-100 border border-white/15 text-xs font-medium transition whitespace-nowrap">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"/></svg>
+            <span>Транскрипт</span>
+        </button>
+
+        <!-- Переключатель виджета: Ответы нейросети -->
+        <button id="dockBtn-winGemini" onclick="toggleManagedWindow('winGemini')" onmousedown="event.stopPropagation()" title="Показать/скрыть виджет ответов нейросети"
+                class="dock-btn active flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/10 text-slate-100 border border-white/15 text-xs font-medium transition whitespace-nowrap">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+            <span>Ответы ИИ</span>
+        </button>
+
+        <span class="h-4 w-[1px] bg-white/10 mx-0.5"></span>
+
+        <!-- Выпадающее меню: Системный промпт -->
+        <div class="relative" onmousedown="event.stopPropagation()">
+            <button id="popoverBtn-prompt" onclick="toggleOverlayMenu('popoverPrompt', 'popoverBtn-prompt')"
+                    class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-medium transition whitespace-nowrap cursor-pointer">
+                <svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg>
+                <span id="barPromptName">Тех. ассистент</span>
+                <svg class="w-3 h-3 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+            </button>
+
+            <!-- Выпадающая панель выбора промпта -->
+            <div id="popoverPrompt"
+                 style="background-color: rgba(18, 20, 28, 0.97);"
+                 class="hud-window hidden absolute top-full mt-2.5 right-0 w-80 rounded-2xl p-3.5 space-y-2.5 text-xs z-50">
+                <div class="flex items-center justify-between border-b border-white/[0.07] pb-2">
+                    <span class="font-semibold text-slate-100">Системный промпт</span>
+                    <button onclick="closeAllOverlayMenus()" class="text-slate-400 hover:text-white text-xs px-1">✕</button>
+                </div>
+
+                <div class="grid grid-cols-1 gap-1.5">
+                    <button onclick="selectPresetPrompt('Тех. ассистент', 'Технический ассистент', 'Отвечай максимально сжато, списком фактов и примерами кода C++/WinAPI.', this)"
+                            class="prompt-preset active text-left p-2 rounded-xl bg-white/10 border border-white/20 text-slate-100 transition">
+                        <div class="font-medium text-slate-100">Технический ассистент</div>
+                        <div class="text-[11px] text-slate-400 truncate">Сжатые тезисы и примеры кода C++/WinAPI</div>
+                    </button>
+
+                    <button onclick="selectPresetPrompt('Собеседование', 'Собеседование', 'Отвечай как Senior разработчик: точно, структурно, с указанием компромиссов.', this)"
+                            class="prompt-preset text-left p-2 rounded-xl bg-white/[0.03] border border-white/[0.07] hover:border-white/15 text-slate-200 transition">
+                        <div class="font-medium">Собеседование</div>
+                        <div class="text-[11px] text-slate-400 truncate">Структурированные ответы Senior уровня</div>
+                    </button>
+
+                    <button onclick="selectPresetPrompt('Переводчик', 'Переводчик и резюме', 'Переводи смысл реплик и фиксируй ключевые договоренности и задачи.', this)"
+                            class="prompt-preset text-left p-2 rounded-xl bg-white/[0.03] border border-white/[0.07] hover:border-white/15 text-slate-200 transition">
+                        <div class="font-medium">Переводчик и резюме</div>
+                        <div class="text-[11px] text-slate-400 truncate">Контекстный перевод и фиксация договоренностей</div>
+                    </button>
+                </div>
+
+                <div>
+                    <label class="text-[11px] text-slate-400 block mb-1">Инструкция для модели</label>
+                    <textarea id="systemPromptText" rows="2" class="w-full bg-black/40 border border-white/10 rounded-xl p-2 text-[11px] text-slate-200 focus:outline-none focus:border-white/25">Отвечай максимально сжато, списком фактов и примерами кода C++/WinAPI.</textarea>
+                </div>
+
+                <!-- Файлы контекста, привязанные к системному промпту -->
+                <div class="pt-1 border-t border-white/[0.07] space-y-1.5">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[11px] text-slate-400">Файлы контекста для промпта</span>
+                        <label class="px-2 py-0.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-slate-200 cursor-pointer transition">
+                            + Добавить
+                            <input id="promptFilesInput" type="file" multiple onchange="handlePromptFilesUpload(event)" class="hidden">
+                        </label>
+                    </div>
+                    <div id="promptFilesList" class="flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
+                        <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white/[0.05] border border-white/10 text-[10px] font-mono text-slate-300">
+                            architecture_spec.md
+                            <button type="button" onclick="removePromptFile(this)" class="text-slate-500 hover:text-slate-200">✕</button>
+                        </span>
+                        <span class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white/[0.05] border border-white/10 text-[10px] font-mono text-slate-300">
+                            winapi_hooks.cpp
+                            <button type="button" onclick="removePromptFile(this)" class="text-slate-500 hover:text-slate-200">✕</button>
+                        </span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Выпадающее меню: Обновления (Показывается ТОЛЬКО когда есть доступное обновление) -->
+        <div id="updatesMenuContainer" class="relative" onmousedown="event.stopPropagation()">
+            <button id="popoverBtn-updates" onclick="toggleOverlayMenu('popoverUpdates', 'popoverBtn-updates')"
+                    title="Доступно обновление приложения"
+                    class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-400/30 text-xs font-medium transition whitespace-nowrap cursor-pointer">
+                <svg class="w-3.5 h-3.5 text-sky-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                <span id="barVersionLabel" class="font-mono text-[11px]">Обновить v2.5.0</span>
+                <span id="updateAvailableDot" class="w-2 h-2 rounded-full bg-sky-400 animate-pulse"></span>
+            </button>
+
+            <!-- Выпадающая панель центра обновлений -->
+            <div id="popoverUpdates"
+                 style="background-color: rgba(18, 20, 28, 0.97);"
+                 class="hud-window hidden absolute top-full mt-2.5 right-0 w-80 rounded-2xl p-3.5 space-y-3 text-xs z-50">
+                <div class="flex items-center justify-between border-b border-white/[0.07] pb-2">
+                    <div class="flex items-center gap-2">
+                        <span class="font-semibold text-slate-100">Доступно обновление</span>
+                        <span id="updateChannelBadge" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/25">Stable</span>
+                    </div>
+                    <button onclick="closeAllOverlayMenus()" class="text-slate-400 hover:text-white text-xs px-1">✕</button>
+                </div>
+
+                <!-- Текущая версия -->
+                <div class="flex items-center justify-between px-2.5 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.07] text-[11px]">
+                    <span class="text-slate-400">Текущая сборка:</span>
+                    <span id="currentBuildText" class="font-mono text-slate-200">v2.4.1</span>
+                </div>
+
+                <!-- Карточка доступного обновления -->
+                <div id="updateReleaseCard" class="p-2.5 rounded-xl bg-sky-500/10 border border-sky-500/25 space-y-2">
+                    <div class="flex items-center justify-between">
+                        <span id="targetReleaseTitle" class="font-semibold text-sky-200">Новая версия: v2.5.0</span>
+                        <span id="targetReleaseSize" class="text-[10px] font-mono text-sky-300/80">14.8 МБ</span>
+                    </div>
+                    <ul id="releaseNotesList" class="text-[11px] text-slate-300 space-y-1 list-disc list-inside">
+                        <li>Ускорен захват WASAPI Loopback без задержек</li>
+                        <li>Улучшен OCR-движок для мелких шрифтов</li>
+                        <li>Оптимизация прозрачности WS_EX_LAYERED</li>
+                    </ul>
+
+                    <!-- Прогресс-бар загрузки / установки -->
+                    <div id="updateProgressWrapper" class="hidden space-y-1 pt-1">
+                        <div class="flex justify-between text-[10px] font-mono text-sky-300">
+                            <span id="updateProgressLabel">Загрузка пакета...</span>
+                            <span id="updateProgressPercent">0%</span>
+                        </div>
+                        <div class="w-full h-1.5 bg-black/50 rounded-full overflow-hidden">
+                            <div id="updateProgressBar" class="h-full bg-sky-400 transition-all duration-200" style="width: 0%"></div>
+                        </div>
+                    </div>
+
+                    <button id="installUpdateBtn" onclick="startUpdateInstall()"
+                            class="w-full py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition cursor-pointer">
+                        Скачать и установить v2.5.0
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Выпадающее меню: Настройки (API Key, модель, режим скрытия и прозрачность) -->
+        <div class="relative" onmousedown="event.stopPropagation()">
+            <button id="popoverBtn-settings" onclick="toggleOverlayMenu('popoverSettings', 'popoverBtn-settings')"
+                    title="Глобальные настройки и API Key"
+                    class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-medium transition whitespace-nowrap cursor-pointer">
+                <svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                <span>Настройки</span>
+                <span id="apiKeyStatusDot" class="w-1.5 h-1.5 rounded-full bg-amber-400" title="API Key не задан"></span>
+            </button>
+
+            <!-- Выпадающая панель настроек -->
+            <div id="popoverSettings"
+                 style="background-color: rgba(18, 20, 28, 0.97);"
+                 class="hud-window hidden absolute top-full mt-2.5 right-0 w-80 rounded-2xl p-3.5 space-y-3 text-xs z-50">
+                <div class="flex items-center justify-between border-b border-white/[0.07] pb-2">
+                    <span class="font-semibold text-slate-100">Настройки оверлея и API</span>
+                    <button onclick="closeAllOverlayMenus()" class="text-slate-400 hover:text-white text-xs px-1">✕</button>
+                </div>
+
+                <!-- Поле для API Key нейросети -->
+                <div class="space-y-1.5">
+                    <div class="flex items-center justify-between">
+                        <label for="aiApiKeyInput" class="text-[11px] font-medium text-slate-300">API Key нейросети</label>
+                        <span id="apiKeyBadge" class="text-[10px] font-mono text-amber-400">Не задан</span>
+                    </div>
+                    <div class="flex gap-1.5">
+                        <input id="aiApiKeyInput" type="password" placeholder="AIzaSy... / sk-..."
+                               oninput="updateApiKeyStatus(this.value)"
+                               class="flex-1 bg-black/50 border border-white/10 focus:border-white/30 rounded-xl px-2.5 py-1.5 text-[11px] font-mono text-slate-200 placeholder-slate-600 focus:outline-none">
+                        <button type="button" onclick="toggleApiKeyVisibility()" title="Показать/скрыть ключ"
+                                class="px-2.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/15 text-slate-300 text-[11px] transition">
+                            👁
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Модель ИИ и язык перевода -->
+                <div class="grid grid-cols-2 gap-2">
+                    <div>
+                        <label class="text-[10px] text-slate-400 block mb-1">Модель ИИ</label>
+                        <select onchange="document.getElementById('geminiModelBadge').textContent = this.value"
+                                class="w-full bg-black/50 border border-white/10 rounded-xl px-2 py-1.5 text-[11px] text-slate-200 focus:outline-none">
+                            <option value="2.5-flash">gemini-2.5-flash</option>
+                            <option value="2.5-pro">gemini-2.5-pro</option>
+                            <option value="gpt-4o">gpt-4o</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="text-[10px] text-slate-400 block mb-1">Перевод речи</label>
+                        <select onchange="document.getElementById('transcriptLangBadge').textContent = this.value"
+                                class="w-full bg-black/50 border border-white/10 rounded-xl px-2 py-1.5 text-[11px] text-slate-200 focus:outline-none">
+                            <option value="EN → RU">EN → RU</option>
+                            <option value="RU → EN">RU → EN</option>
+                            <option value="AUTO">Автоопределение</option>
+                        </select>
+                    </div>
+                </div>
+
+                <!-- Режим поведения при скрытом оверлее -->
+                <div class="space-y-1.5 pt-1 border-t border-white/[0.07]">
+                    <div class="text-[10px] font-medium text-slate-400">Режим при скрытом оверлее</div>
+                    <label class="flex items-center gap-2 px-2 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] cursor-pointer">
+                        <input type="radio" name="pinnedMode" value="invisible" onchange="setPinnedMode(this.value)" class="accent-slate-200">
+                        <span class="text-[11px] text-slate-200">Полностью невидимые окна</span>
+                    </label>
+                    <label class="flex items-center gap-2 px-2 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] cursor-pointer">
+                        <input type="radio" name="pinnedMode" value="view-only" checked onchange="setPinnedMode(this.value)" class="accent-slate-200">
+                        <span class="text-[11px] text-slate-200">Только просмотр (клики сквозь)</span>
+                    </label>
+                    <label class="flex items-center gap-2 px-2 py-1.5 rounded-xl bg-white/[0.03] hover:bg-white/[0.06] cursor-pointer">
+                        <input type="radio" name="pinnedMode" value="functional" onchange="setPinnedMode(this.value)" class="accent-slate-200">
+                        <span class="text-[11px] text-slate-200">Полностью функциональный</span>
+                    </label>
+                </div>
+
+                <!-- Прозрачность окон -->
+                <div class="pt-1 border-t border-white/[0.07] space-y-1">
+                    <div class="flex justify-between text-[11px] text-slate-400">
+                        <span>Прозрачность виджетов</span>
+                        <span id="opacityLabel" class="font-mono text-slate-200">90%</span>
+                    </div>
+                    <input type="range" min="35" max="100" value="90" oninput="setGlobalOpacity(this.value)" class="w-full">
+                </div>
+
+                <!-- Версия и проверка обновлений в настройках -->
+                <div class="pt-2 border-t border-white/[0.07] space-y-2">
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <div class="text-[10px] text-slate-400">Версия клиента</div>
+                            <div id="settingsVersionText" class="font-mono text-[11px] text-slate-200">v2.4.1 (x64 WebView2)</div>
+                        </div>
+                        <button id="checkUpdatesBtn" onclick="checkForUpdates()"
+                                class="px-2.5 py-1 rounded-lg bg-white/[0.07] hover:bg-white/15 text-[11px] text-slate-200 transition">
+                            Проверить
+                        </button>
+                    </div>
+                    <div class="flex items-center justify-between">
+                        <span class="text-[11px] text-slate-400">Канал обновлений</span>
+                        <select onchange="changeUpdateChannel(this.value)"
+                                class="bg-black/50 border border-white/10 rounded-lg px-2 py-1 text-[11px] text-slate-200 focus:outline-none">
+                            <option value="Stable">Stable (Релизы)</option>
+                            <option value="Beta">Beta (Ранний доступ)</option>
+                        </select>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <span class="h-4 w-[1px] bg-white/10 mx-0.5"></span>
+
+        <!-- Кнопка с иконкой: скрыть оверлей (закрепление виджетов) -->
+        <button onclick="toggleOverlayState(false)"
+                onmousedown="event.stopPropagation()"
+                title="Скрыть оверлей и закрепить виджеты"
+                class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-white text-slate-950 font-semibold text-xs transition whitespace-nowrap cursor-pointer">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21"/></svg>
+            <span>Скрыть</span>
+        </button>
+    </div>
+
+
+    <!-- ============================================================================================
+         3. РАБОЧИЕ ВИДЖЕТЫ ОВЕРЛЕЯ (ТРАНСКРИБИРОВАНИЕ И ОТВЕТЫ НЕЙРОСЕТИ)
+    ============================================================================================= -->
+
+    <!-- ВИДЖЕТ ТРАНСКРИБИРОВАНИЯ -->
+    <div id="winTranscript"
+         style="bottom: 24px; left: 24px; width: 440px; height: 220px; background-color: rgba(18, 20, 28, 0.90);"
+         class="hud-window overlay-managed fixed rounded-2xl flex flex-col overflow-hidden z-30">
+        
+        <div data-drag-target="winTranscript" class="drag-handle h-9 px-3.5 bg-white/[0.02] border-b border-white/[0.07] flex items-center justify-between cursor-move shrink-0">
+            <div class="flex items-center gap-2">
+                <span class="text-xs font-semibold text-slate-100">Транскрибирование</span>
+                <span id="transcriptLangBadge" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-slate-300">EN → RU</span>
+            </div>
+            <div class="flex items-center gap-1.5" onmousedown="event.stopPropagation()">
+                <button onclick="clearTranscript()" title="Очистить" class="px-1.5 py-0.5 rounded hover:bg-white/10 text-[10px] text-slate-400 hover:text-slate-200">Очистить</button>
+                <button onclick="toggleManagedWindow('winTranscript', false)" title="Скрыть виджет" class="w-5 h-5 rounded hover:bg-white/10 text-slate-400 hover:text-white flex items-center justify-center text-xs">—</button>
+            </div>
+        </div>
+
+        <div id="transcriptBody" class="flex-1 p-3.5 overflow-y-auto space-y-2.5 text-xs">
+            <div class="space-y-0.5">
+                <p class="text-[11px] text-slate-400 font-mono">[Zoom] "Can we make the overlay completely click-through when pinned?"</p>
+                <p class="text-slate-100 font-medium">Можем ли мы сделать оверлей полностью пропускающим клики в закрепленном режиме?</p>
+            </div>
+            <div class="space-y-0.5 pt-2 border-t border-white/[0.06]">
+                <p class="text-[11px] text-slate-400 font-mono">[Zoom] "Yes, using WS_EX_TRANSPARENT while keeping full interactivity when expanded."</p>
+                <p class="text-slate-100 font-medium">Да, используя WS_EX_TRANSPARENT, сохраняя при этом полную интерактивность в развернутом виде.</p>
+            </div>
+        </div>
+
+        <div data-resize-target="winTranscript" class="resize-handle absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize opacity-40 hover:opacity-100 flex items-end justify-end p-1">
+            <svg class="w-2.5 h-2.5 text-slate-400" viewBox="0 0 10 10" fill="currentColor"><path d="M9 1v8H1L9 1z"/></svg>
+        </div>
+    </div>
+
+
+    <!-- ВИДЖЕТ ОТВЕТОВ НЕЙРОСЕТИ -->
+    <div id="winGemini"
+         style="top: 84px; right: 24px; width: 380px; height: 420px; background-color: rgba(18, 20, 28, 0.90);"
+         ondragover="handleAiDragOver(event)"
+         ondragleave="handleAiDragLeave(event)"
+         ondrop="handleAiDrop(event)"
+         class="hud-window overlay-managed fixed rounded-2xl flex flex-col overflow-hidden z-30">
+        
+        <div data-drag-target="winGemini" class="drag-handle h-9 px-3.5 bg-white/[0.02] border-b border-white/[0.07] flex items-center justify-between cursor-move shrink-0">
+            <div class="flex items-center gap-2">
+                <span class="text-xs font-semibold text-slate-100">Ответы нейросети</span>
+                <span id="geminiModelBadge" class="text-[10px] font-mono text-slate-400">2.5-flash</span>
+            </div>
+            <button onclick="toggleManagedWindow('winGemini', false)" onmousedown="event.stopPropagation()" title="Скрыть виджет" class="w-5 h-5 rounded hover:bg-white/10 text-slate-400 hover:text-white flex items-center justify-center text-xs">—</button>
+        </div>
+
+        <!-- Активный промпт бейдж -->
+        <div class="px-3.5 py-1.5 bg-white/[0.02] border-b border-white/[0.05] flex items-center justify-between text-[11px] gap-2">
+            <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-slate-400 shrink-0">Промпт:</span>
+                <span id="activePromptBadge" class="font-medium text-slate-200 truncate">Технический ассистент</span>
+            </div>
+            <span id="activeFilesCountBadge" class="shrink-0 text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.06] text-slate-300">2 файла</span>
+        </div>
+
+        <div id="geminiBody" class="flex-1 p-3.5 overflow-y-auto space-y-2.5 text-xs">
+            <div class="p-2.5 rounded-xl bg-white/[0.04] border border-white/[0.08] space-y-1.5">
+                <div class="flex justify-between text-[10px] font-mono text-slate-400">
+                    <span>Gemini</span>
+                    <span>135 ms</span>
+                </div>
+                <p class="text-slate-200 leading-relaxed">
+                    В WinAPI переключение между режимами выполняется мгновенно через <code>SetWindowLongPtr(hwnd, GWL_EXSTYLE, ...)</code> с добавлением или снятием флага <strong>WS_EX_TRANSPARENT</strong>.
+                </p>
+            </div>
+        </div>
+
+        <!-- Зона прикреплённых файлов напрямую к текущему запросу в нейросеть -->
+        <div id="aiDirectFilesBar" class="hidden px-2.5 pt-2 pb-1 border-t border-white/[0.07] bg-white/[0.02] flex flex-wrap gap-1.5 shrink-0"></div>
+
+        <form onsubmit="sendManualPrompt(event)" class="p-2.5 border-t border-white/[0.07] flex items-center gap-1.5 shrink-0">
+            <label title="Прикрепить файлы напрямую в нейросеть (или перетащите в окно)"
+                   class="px-2.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/15 border border-white/10 text-slate-300 hover:text-white text-xs cursor-pointer transition shrink-0 flex items-center justify-center">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13"/></svg>
+                <input id="directAiFileInput" type="file" multiple onchange="attachDirectAiFiles(event.target.files)" class="hidden">
+            </label>
+            <input id="manualAiInput" type="text" placeholder="Запрос или перетащите файлы..." class="flex-1 min-w-0 bg-black/35 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-white/25">
+            <button type="submit" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 font-medium text-xs transition shrink-0">→</button>
+        </form>
+
+        <div data-resize-target="winGemini" class="resize-handle absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize opacity-40 hover:opacity-100 flex items-end justify-end p-1">
+            <svg class="w-2.5 h-2.5 text-slate-400" viewBox="0 0 10 10" fill="currentColor"><path d="M9 1v8H1L9 1z"/></svg>
+        </div>
+    </div>
+
+    <!-- Слой выделения области экрана для OCR -> ИИ справа -->
+    <div id="screenCaptureOverlay" class="hidden fixed inset-0 z-40 cursor-crosshair bg-black/35">
+        <div class="fixed top-20 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-full bg-[#12141c]/95 border border-white/15 text-xs text-slate-200 shadow-lg pointer-events-none">
+            Выделите рамкой область с текстом на экране (ESC — отмена)
+        </div>
+        <div id="selectionBox" class="hidden fixed border border-emerald-400 bg-emerald-400/10 rounded-lg pointer-events-none"></div>
+    </div>
+
+    <script>
+        // ==================== СОСТОЯНИЕ ОВЕРЛЕЯ И РЕЖИМОВ ЗАКРЕПЛЕНИЯ ====================
+        let isOverlayExpanded = true;
+        // 'invisible' | 'view-only' | 'functional'
+        let pinnedBehavior = 'view-only';
+
+        // Состояние видимости рабочих виджетов
+        const windowVisibility = {
+            winTranscript: true,
+            winGemini: true
+        };
+        // Управление выпадающими меню (Приложение / Промпт / Обновления / Настройки)
+        function toggleOverlayMenu(menuId, btnId) {
+            const target = document.getElementById(menuId);
+            if (!target) return;
+            const isHidden = target.classList.contains('hidden');
+            closeAllOverlayMenus();
+            if (isHidden) {
+                target.classList.remove('hidden');
+                const btn = document.getElementById(btnId);
+                if (btn) btn.classList.add('ring-1', 'ring-white/30');
+            }
+        }
+
+        function closeAllOverlayMenus() {
+            ['popoverApp', 'popoverPrompt', 'popoverUpdates', 'popoverSettings'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.classList.add('hidden');
+            });
+            ['popoverBtn-app', 'popoverBtn-prompt', 'popoverBtn-updates', 'popoverBtn-settings'].forEach(id => {
+                const btn = document.getElementById(id);
+                if (btn) btn.classList.remove('ring-1', 'ring-white/30');
+            });
+        }
+
+        // Закрытие выпадающих меню по клику вне панели
+        document.addEventListener('mousedown', (e) => {
+            if (!e.target.closest('#overlayMasterBar')) {
+                closeAllOverlayMenus();
+            }
+        });
+
+        // Переключение: Развёрнутый оверлей <-> Скрытый оверлей (с применением режима закрепления)
+        function toggleOverlayState(forceState) {
+            isOverlayExpanded = typeof forceState === 'boolean' ? forceState : !isOverlayExpanded;
+            closeAllOverlayMenus();
+            applyOverlayState();
+        }
+
+        function setPinnedMode(mode) {
+            pinnedBehavior = mode;
+            if (!isOverlayExpanded) {
+                applyOverlayState();
+            }
+        }
+
+        function applyOverlayState() {
+            const masterBar = document.getElementById('overlayMasterBar');
+            const collapsedHud = document.getElementById('collapsedHudPill');
+
+            if (isOverlayExpanded) {
+                masterBar.classList.remove('hidden');
+                collapsedHud.classList.add('hidden');
+
+                Object.keys(windowVisibility).forEach(winId => {
+                    const el = document.getElementById(winId);
+                    el.classList.remove('pinned-invisible', 'pinned-view-only');
+                    if (windowVisibility[winId]) {
+                        el.classList.remove('hidden');
+                    } else {
+                        el.classList.add('hidden');
+                    }
+                });
+
+            } else {
+                masterBar.classList.add('hidden');
+                collapsedHud.classList.remove('hidden');
+
+                Object.keys(windowVisibility).forEach(winId => {
+                    const el = document.getElementById(winId);
+                    el.classList.remove('pinned-invisible', 'pinned-view-only');
+
+                    if (!windowVisibility[winId]) {
+                        el.classList.add('hidden');
+                        return;
+                    }
+
+                    el.classList.remove('hidden');
+                    if (pinnedBehavior === 'invisible') {
+                        el.classList.add('pinned-invisible');
+                    } else if (pinnedBehavior === 'view-only') {
+                        el.classList.add('pinned-view-only');
+                    }
+                });
+            }
+        }
+
+        // Развертывание / сворачивание конкретных виджетов из командного центра
+        function toggleManagedWindow(winId, forceState) {
+            const newState = typeof forceState === 'boolean' ? forceState : !windowVisibility[winId];
+            windowVisibility[winId] = newState;
+
+            const el = document.getElementById(winId);
+            const dockBtn = document.getElementById('dockBtn-' + winId);
+
+            if (newState) {
+                el.classList.remove('hidden');
+                dockBtn.className = 'dock-btn active flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/10 text-slate-100 border border-white/15 text-xs font-medium transition whitespace-nowrap';
+            } else {
+                el.classList.add('hidden');
+                dockBtn.className = 'dock-btn flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/[0.02] text-slate-400 hover:text-slate-200 border border-transparent text-xs font-medium transition whitespace-nowrap';
+            }
+        }
+
+        // ==================== DRAG & RESIZE ДЛЯ ВСЕХ ОКОН ====================
+        let dragTarget = null, offX = 0, offY = 0;
+        let resizeTarget = null, startX = 0, startY = 0, startW = 0, startH = 0;
+
+        document.addEventListener('mousedown', (e) => {
+            const handle = e.target.closest('.drag-handle');
+            if (handle) {
+                const id = handle.getAttribute('data-drag-target');
+                dragTarget = document.getElementById(id);
+                const rect = dragTarget.getBoundingClientRect();
+                dragTarget.style.transform = 'none';
+                dragTarget.style.right = 'auto';
+                dragTarget.style.bottom = 'auto';
+                dragTarget.style.left = rect.left + 'px';
+                dragTarget.style.top = rect.top + 'px';
+                offX = e.clientX - rect.left;
+                offY = e.clientY - rect.top;
+                return;
+            }
+
+            const resizer = e.target.closest('.resize-handle');
+            if (resizer) {
+                e.preventDefault();
+                const id = resizer.getAttribute('data-resize-target');
+                resizeTarget = document.getElementById(id);
+                const rect = resizeTarget.getBoundingClientRect();
+                startX = e.clientX;
+                startY = e.clientY;
+                startW = rect.width;
+                startH = rect.height;
+            }
+        });
+
+        document.addEventListener('mousemove', (e) => {
+            if (dragTarget) {
+                dragTarget.style.left = (e.clientX - offX) + 'px';
+                dragTarget.style.top = (e.clientY - offY) + 'px';
+            }
+            if (resizeTarget) {
+                resizeTarget.style.width = Math.max(240, startW + (e.clientX - startX)) + 'px';
+                resizeTarget.style.height = Math.max(140, startH + (e.clientY - startY)) + 'px';
+            }
+        });
+
+        document.addEventListener('mouseup', () => {
+            dragTarget = null;
+            resizeTarget = null;
+        });
+
+        // ==================== ЦЕНТР ОБНОВЛЕНИЙ ====================
+        let currentAppVersion = 'v2.4.1';
+        let nextAppVersion = 'v2.5.0';
+        let hasAvailableUpdate = true;
+        let isUpdatingNow = false;
+
+        function syncUpdateButtonVisibility() {
+            const container = document.getElementById('updatesMenuContainer');
+            if (!container) return;
+            if (hasAvailableUpdate) {
+                container.classList.remove('hidden');
+            } else {
+                container.classList.add('hidden');
+                closeAllOverlayMenus();
+            }
+        }
+
+        function changeUpdateChannel(channel) {
+            const badge = document.getElementById('updateChannelBadge');
+            if (badge) {
+                badge.textContent = channel;
+                badge.className = channel === 'Beta'
+                    ? 'text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/25'
+                    : 'text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/25';
+            }
+
+            if (channel === 'Beta' && currentAppVersion !== 'v2.6.0-beta.2') {
+                nextAppVersion = 'v2.6.0-beta.2';
+                hasAvailableUpdate = true;
+                document.getElementById('barVersionLabel').textContent = 'Обновить ' + nextAppVersion;
+                document.getElementById('targetReleaseTitle').textContent = 'Новая версия: ' + nextAppVersion;
+                document.getElementById('targetReleaseSize').textContent = '16.2 МБ';
+                document.getElementById('installUpdateBtn').textContent = 'Скачать и установить ' + nextAppVersion;
+                syncUpdateButtonVisibility();
+            } else if (channel === 'Stable' && currentAppVersion === 'v2.4.1') {
+                nextAppVersion = 'v2.5.0';
+                hasAvailableUpdate = true;
+                document.getElementById('barVersionLabel').textContent = 'Обновить ' + nextAppVersion;
+                document.getElementById('targetReleaseTitle').textContent = 'Новая версия: ' + nextAppVersion;
+                document.getElementById('targetReleaseSize').textContent = '14.8 МБ';
+                document.getElementById('installUpdateBtn').textContent = 'Скачать и установить ' + nextAppVersion;
+                syncUpdateButtonVisibility();
+            }
+        }
+
+        function checkForUpdates() {
+            if (isUpdatingNow) return;
+            const btn = document.getElementById('checkUpdatesBtn');
+            btn.textContent = 'Поиск...';
+            btn.disabled = true;
+
+            setTimeout(() => {
+                btn.disabled = false;
+                if (!hasAvailableUpdate) {
+                    btn.textContent = 'Обновлений нет';
+                    setTimeout(() => { btn.textContent = 'Проверить'; }, 1800);
+                } else {
+                    btn.textContent = 'Доступна ' + nextAppVersion;
+                    syncUpdateButtonVisibility();
+                    setTimeout(() => { btn.textContent = 'Проверить'; }, 1800);
+                }
+            }, 600);
+        }
+
+        function startUpdateInstall() {
+            if (isUpdatingNow || !hasAvailableUpdate) return;
+            isUpdatingNow = true;
+
+            const btn = document.getElementById('installUpdateBtn');
+            const progressWrap = document.getElementById('updateProgressWrapper');
+            const progressBar = document.getElementById('updateProgressBar');
+            const progressPct = document.getElementById('updateProgressPercent');
+            const progressLbl = document.getElementById('updateProgressLabel');
+
+            btn.disabled = true;
+            btn.className = 'w-full py-1.5 rounded-xl bg-white/10 text-slate-400 font-semibold text-xs cursor-not-allowed';
+            btn.textContent = 'Обновление выполняется...';
+            progressWrap.classList.remove('hidden');
+
+            let progress = 0;
+            const timer = setInterval(() => {
+                progress += Math.floor(Math.random() * 18) + 12;
+                if (progress >= 100) {
+                    progress = 100;
+                    clearInterval(timer);
+
+                    progressBar.style.width = '100%';
+                    progressPct.textContent = '100%';
+                    progressLbl.textContent = 'Применение патча WebView2...';
+
+                    setTimeout(() => {
+                        isUpdatingNow = false;
+                        hasAvailableUpdate = false;
+                        currentAppVersion = nextAppVersion;
+
+                        // Обновляем версию в настройках и автоматически скрываем кнопку обновления с панели
+                        document.getElementById('currentBuildText').textContent = currentAppVersion;
+                        document.getElementById('settingsVersionText').textContent = `${currentAppVersion} (x64 WebView2)`;
+                        progressWrap.classList.add('hidden');
+                        progressBar.style.width = '0%';
+                        btn.disabled = false;
+                        btn.className = 'w-full py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition cursor-pointer';
+
+                        syncUpdateButtonVisibility();
+                    }, 450);
+                } else {
+                    progressBar.style.width = progress + '%';
+                    progressPct.textContent = progress + '%';
+                    if (progress > 65) {
+                        progressLbl.textContent = 'Проверка SHA-256 и распаковка...';
+                    }
+                }
+            }, 220);
+        }
+
+        // ==================== ЛОГИКА ВИДЖЕТОВ И НАСТРОЕК ====================
+        function selectTargetApp(appName, btnEl) {
+            document.getElementById('masterStatusLabel').textContent = appName;
+            document.getElementById('collapsedStatusLabel').textContent = appName;
+            const outSel = document.getElementById('outputDeviceSelect');
+            if (outSel) outSel.selectedIndex = 0;
+
+            document.querySelectorAll('.app-option').forEach(opt => {
+                opt.className = 'app-option w-full flex items-center justify-between px-2.5 py-2 rounded-xl hover:bg-white/[0.06] text-slate-300 transition';
+                const badge = opt.querySelector('span:last-child');
+                if (badge && badge.textContent === 'Активно') badge.textContent = '';
+            });
+
+            btnEl.className = 'app-option active w-full flex items-center justify-between px-2.5 py-2 rounded-xl bg-white/10 text-slate-100 font-medium transition';
+            const activeBadge = btnEl.querySelector('span:last-child');
+            if (activeBadge) {
+                activeBadge.textContent = 'Активно';
+                activeBadge.className = 'text-[10px] text-emerald-400';
+            }
+
+            closeAllOverlayMenus();
+        }
+
+        function selectOutputDevice(deviceName) {
+            if (!deviceName) return;
+            document.getElementById('masterStatusLabel').textContent = deviceName;
+            document.getElementById('collapsedStatusLabel').textContent = deviceName;
+
+            document.querySelectorAll('.app-option').forEach(opt => {
+                opt.className = 'app-option w-full flex items-center justify-between px-2.5 py-2 rounded-xl hover:bg-white/[0.06] text-slate-300 transition';
+                const badge = opt.querySelector('span:last-child');
+                if (badge && badge.textContent === 'Активно') badge.textContent = '';
+            });
+
+            closeAllOverlayMenus();
+        }
+
+        // ==================== ФАЙЛЫ КОНТЕКСТА ДЛЯ СИСТЕМНОГО ПРОМПТА ====================
+        function updatePromptFilesBadge() {
+            const count = document.querySelectorAll('#promptFilesList > span').length;
+            const badge = document.getElementById('activeFilesCountBadge');
+            if (badge) {
+                badge.textContent = count === 0 ? 'без файлов' : `${count} ${count === 1 ? 'файл' : count < 5 ? 'файла' : 'файлов'}`;
+            }
+        }
+
+        function handlePromptFilesUpload(e) {
+            const list = document.getElementById('promptFilesList');
+            Array.from(e.target.files).forEach(file => {
+                const chip = document.createElement('span');
+                chip.className = 'inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white/[0.05] border border-white/10 text-[10px] font-mono text-slate-300';
+                chip.innerHTML = `${file.name} <button type="button" onclick="removePromptFile(this)" class="text-slate-500 hover:text-slate-200">✕</button>`;
+                list.appendChild(chip);
+            });
+            e.target.value = '';
+            updatePromptFilesBadge();
+        }
+
+        function removePromptFile(btn) {
+            btn.parentElement.remove();
+            updatePromptFilesBadge();
+        }
+
+        // ==================== ВЫДЕЛЕНИЕ ТЕКСТА НА ЭКРАНЕ -> ОТПРАВКА В ИИ СПРАВА ====================
+        let isSelectingRegion = false, selStartX = 0, selStartY = 0;
+
+        function startScreenRegionCapture() {
+            closeAllOverlayMenus();
+            const overlay = document.getElementById('screenCaptureOverlay');
+            const box = document.getElementById('selectionBox');
+            box.classList.add('hidden');
+            overlay.classList.remove('hidden');
+        }
+
+        function cancelScreenRegionCapture() {
+            isSelectingRegion = false;
+            document.getElementById('screenCaptureOverlay').classList.add('hidden');
+            document.getElementById('selectionBox').classList.add('hidden');
+        }
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') cancelScreenRegionCapture();
+        });
+
+        const captureOverlayEl = document.getElementById('screenCaptureOverlay');
+        captureOverlayEl.addEventListener('mousedown', (e) => {
+            isSelectingRegion = true;
+            selStartX = e.clientX;
+            selStartY = e.clientY;
+            const box = document.getElementById('selectionBox');
+            box.style.left = selStartX + 'px';
+            box.style.top = selStartY + 'px';
+            box.style.width = '0px';
+            box.style.height = '0px';
+            box.classList.remove('hidden');
+        });
+
+        captureOverlayEl.addEventListener('mousemove', (e) => {
+            if (!isSelectingRegion) return;
+            const box = document.getElementById('selectionBox');
+            const x = Math.min(selStartX, e.clientX);
+            const y = Math.min(selStartY, e.clientY);
+            const w = Math.abs(e.clientX - selStartX);
+            const h = Math.abs(e.clientY - selStartY);
+            box.style.left = x + 'px';
+            box.style.top = y + 'px';
+            box.style.width = w + 'px';
+            box.style.height = h + 'px';
+        });
+
+        captureOverlayEl.addEventListener('mouseup', (e) => {
+            if (!isSelectingRegion) return;
+            const w = Math.abs(e.clientX - selStartX);
+            const h = Math.abs(e.clientY - selStartY);
+            cancelScreenRegionCapture();
+
+            if (w < 12 || h < 12) return;
+
+            toggleManagedWindow('winGemini', true);
+            const filesCount = document.querySelectorAll('#promptFilesList > span').length;
+            const promptTitle = document.getElementById('activePromptBadge').textContent;
+
+            const gBody = document.getElementById('geminiBody');
+            const card = document.createElement('div');
+            card.className = 'p-2.5 rounded-xl bg-white/[0.04] border border-white/[0.08] space-y-1.5';
+            card.innerHTML = `
+                <div class="flex justify-between text-[10px] font-mono text-emerald-400">
+                    <span>OCR области (${Math.round(w)}×${Math.round(h)} px)</span>
+                    <span>${filesCount} файл(ов)</span>
+                </div>
+                <p class="text-[11px] font-mono text-slate-400">Распознанный фрагмент с экрана передан в модель.</p>
+                <p class="text-slate-200 leading-relaxed">Анализ выделенного участка выполнен по инструкции «${promptTitle}» с учётом прикреплённых файлов контекста.</p>
+            `;
+            gBody.appendChild(card);
+            gBody.scrollTop = gBody.scrollHeight;
+        });
+
+        function setGlobalOpacity(val) {
+            document.getElementById('opacityLabel').textContent = val + '%';
+            const alpha = val / 100;
+            document.querySelectorAll('.overlay-managed').forEach(w => {
+                w.style.backgroundColor = `rgba(18, 20, 28, ${alpha})`;
+            });
+        }
+
+        function selectPresetPrompt(shortTitle, fullTitle, promptBody, btnEl) {
+            document.getElementById('barPromptName').textContent = shortTitle;
+            document.getElementById('activePromptBadge').textContent = fullTitle;
+            document.getElementById('systemPromptText').value = promptBody;
+
+            document.querySelectorAll('.prompt-preset').forEach(b => {
+                b.className = 'prompt-preset text-left p-2 rounded-xl bg-white/[0.03] border border-white/[0.07] hover:border-white/15 text-slate-200 transition';
+            });
+            btnEl.className = 'prompt-preset active text-left p-2 rounded-xl bg-white/10 border border-white/20 text-slate-100 transition';
+        }
+
+        function clearTranscript() {
+            document.getElementById('transcriptBody').innerHTML = '<p class="text-[11px] text-slate-500">Ожидание речи...</p>';
+        }
+
+        // ==================== API KEY И ПРЯМАЯ ЗАГРУЗКА ФАЙЛОВ В НЕЙРОСЕТЬ ====================
+        let directAiAttachments = [];
+
+        function updateApiKeyStatus(val) {
+            const dot = document.getElementById('apiKeyStatusDot');
+            const badge = document.getElementById('apiKeyBadge');
+            const trimmed = val.trim();
+            if (trimmed.length >= 8) {
+                dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400';
+                dot.title = 'API Key активен';
+                badge.textContent = 'Активен';
+                badge.className = 'text-[10px] font-mono text-emerald-400';
+            } else {
+                dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400';
+                dot.title = 'API Key не задан';
+                badge.textContent = 'Не задан';
+                badge.className = 'text-[10px] font-mono text-amber-400';
+            }
+        }
+
+        function toggleApiKeyVisibility() {
+            const input = document.getElementById('aiApiKeyInput');
+            input.type = input.type === 'password' ? 'text' : 'password';
+        }
+
+        function renderDirectAiFiles() {
+            const bar = document.getElementById('aiDirectFilesBar');
+            if (directAiAttachments.length === 0) {
+                bar.classList.add('hidden');
+                bar.innerHTML = '';
+                return;
+            }
+            bar.classList.remove('hidden');
+            bar.innerHTML = directAiAttachments.map((name, idx) => `
+                <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-[10px] font-mono text-emerald-200">
+                    ${name}
+                    <button type="button" onclick="removeDirectAiFile(${idx})" class="text-emerald-400/70 hover:text-white">✕</button>
+                </span>
+            `).join('');
+        }
+
+        function attachDirectAiFiles(fileList) {
+            if (!fileList || fileList.length === 0) return;
+            Array.from(fileList).forEach(f => {
+                if (!directAiAttachments.includes(f.name)) {
+                    directAiAttachments.push(f.name);
+                }
+            });
+            const inp = document.getElementById('directAiFileInput');
+            if (inp) inp.value = '';
+            renderDirectAiFiles();
+        }
+
+        function removeDirectAiFile(index) {
+            directAiAttachments.splice(index, 1);
+            renderDirectAiFiles();
+        }
+
+        function handleAiDragOver(e) {
+            e.preventDefault();
+            document.getElementById('winGemini').classList.add('ring-2', 'ring-emerald-400/60');
+        }
+
+        function handleAiDragLeave(e) {
+            if (!e.currentTarget.contains(e.relatedTarget)) {
+                document.getElementById('winGemini').classList.remove('ring-2', 'ring-emerald-400/60');
+            }
+        }
+
+        function handleAiDrop(e) {
+            e.preventDefault();
+            document.getElementById('winGemini').classList.remove('ring-2', 'ring-emerald-400/60');
+            if (e.dataTransfer && e.dataTransfer.files.length > 0) {
+                attachDirectAiFiles(e.dataTransfer.files);
+            }
+        }
+
+        function sendManualPrompt(e) {
+            e.preventDefault();
+            const inp = document.getElementById('manualAiInput');
+            const text = inp.value.trim();
+            if (!text && directAiAttachments.length === 0) return;
+            inp.value = '';
+
+            const sentFiles = [...directAiAttachments];
+            directAiAttachments = [];
+            renderDirectAiFiles();
+
+            const apiKey = document.getElementById('aiApiKeyInput')?.value.trim();
+            const keyNotice = apiKey
+                ? ''
+                : '<p class="text-[10px] text-amber-400">API Key не указан в Настройках — использован локальный предпросмотр.</p>';
+            const filesHtml = sentFiles.length > 0
+                ? `<div class="flex flex-wrap gap-1 pt-0.5">${sentFiles.map(f => `<span class="px-1.5 py-0.5 rounded bg-white/[0.07] text-[10px] font-mono text-slate-300">${f}</span>`).join('')}</div>`
+                : '';
+
+            const gBody = document.getElementById('geminiBody');
+            const card = document.createElement('div');
+            card.className = 'p-2.5 rounded-xl bg-white/[0.04] border border-white/[0.08] space-y-1.5';
+            card.innerHTML = `
+                <p class="text-[10px] font-mono text-slate-400">Запрос: ${text || 'Анализ прикреплённых файлов'}</p>
+                ${filesHtml}
+                ${keyNotice}
+                <p class="text-slate-200">Ответ сформирован по промпту «${document.getElementById('activePromptBadge').textContent}»${sentFiles.length ? ` с учётом ${sentFiles.length} файл(ов)` : ''}.</p>
+            `;
+            gBody.appendChild(card);
+            gBody.scrollTop = gBody.scrollHeight;
+        }
+    </script>
+</body>
+</html>

@@ -1,8 +1,8 @@
 ﻿#include "Widgets.h"
-#include <imgui_internal.h>
+#include <cmath>
+#include <cstring>
 
 using namespace ImGui;
-
 
 void DrawArrow(ImVec2 center, ImU32 color, bool open) {
 	ImDrawList* drawing = GetWindowDrawList();
@@ -21,7 +21,6 @@ void DrawArrow(ImVec2 center, ImU32 color, bool open) {
 
 static void DrawToolbarIcon(ToolbarIcon icon, ImVec2 start, ImU32 color) {
 	ImDrawList* drawing = GetWindowDrawList();
-
 	auto point = [start](float x, float y) {
 		return ImVec2(start.x + x, start.y + y);
 	};
@@ -31,9 +30,7 @@ static void DrawToolbarIcon(ToolbarIcon icon, ImVec2 start, ImU32 color) {
 	};
 
 	switch (icon) {
-		case ToolbarIcon::SelectText:
-			// Четыре уголка рамки выделения.
-			line(1, 4, 1, 1);
+		case ToolbarIcon::SelectText: line(1, 4, 1, 1);
 			line(1, 1, 4, 1);
 			line(8, 1, 11, 1);
 			line(11, 1, 11, 4);
@@ -49,9 +46,7 @@ static void DrawToolbarIcon(ToolbarIcon icon, ImVec2 start, ImU32 color) {
 			line(3, 4, 8, 4);
 			break;
 
-		case ToolbarIcon::Answers:
-			// Молния.
-			line(7, 0.5f, 1.5f, 7);
+		case ToolbarIcon::Answers: line(7, 0.5f, 1.5f, 7);
 			line(1.5f, 7, 5.5f, 7);
 			line(5.5f, 7, 4.5f, 11.5f);
 			line(4.5f, 11.5f, 11, 4.5f);
@@ -99,22 +94,26 @@ static void DrawToolbarIcon(ToolbarIcon icon, ImVec2 start, ImU32 color) {
 			line(3, 8.5f, 0.5f, 6);
 			line(1, 1, 11, 11);
 			break;
+
+		case ToolbarIcon::None: break;
 	}
 }
 
 bool DrawToolbarButton(const char* label, ToolbarIcon icon, ToolbarStyle style, ToolbarMark mark) {
-	constexpr float height = 30.0f;
+	const float height = (style != ToolbarStyle::Gray) ? 30.0f : 20.0f;
 	constexpr float padding = 12.0f;
-	constexpr float iconSize = 12.0f;
-	constexpr float gap = 7.0f;
-	constexpr float fontSize = 16.5f; // Размер текста всех кнопок меняется здесь.
+	const float iconSize = (icon != ToolbarIcon::None) ? 12.0f : 0.0f;
+	const float gap = (icon != ToolbarIcon::None) ? 7.0f : 0.0f;
+	constexpr float fontSize = 16.5f;
 
 	ImFont* font = GetFont();
-	const float textWidth = font->CalcTextSizeA(fontSize, 10000.0f, 0, label).x;
-	const float markWidth = mark == ToolbarMark::None ? 0.0f : 14.0f;
-	const float width = padding + iconSize + gap + textWidth + markWidth + padding;
+	const ImVec2 textSize = font->CalcTextSizeA(fontSize, 10000.0f, 0, label);
+	const float markGap = (mark == ToolbarMark::None) ? 0.0f : 6.0f;
+	const float markWidth = (mark == ToolbarMark::None) ? 0.0f : 8.0f;
+	const float width = std::round(padding + iconSize + gap + textSize.x + markGap + markWidth + padding);
 
 	const bool clicked = InvisibleButton(label, {width, height});
+	RegisterInputItem();
 	const bool hovered = IsItemHovered();
 	const ImVec2 start = GetItemRectMin();
 	const ImVec2 end = GetItemRectMax();
@@ -141,37 +140,74 @@ bool DrawToolbarButton(const char* label, ToolbarIcon icon, ToolbarStyle style, 
 			border = IM_COL32(235, 239, 245, 255);
 			textColor = IM_COL32(20, 25, 36, 255);
 			break;
+		case ToolbarStyle::Gray: background = IM_COL32(255, 255, 255, 38);
+			hoverColor = IM_COL32(255, 255, 255, 64);
+			border = IM_COL32(0, 0, 0, 0);
+			textColor = IM_COL32(255, 255, 255, 255);
+			break;
 	}
 
 	ImDrawList* drawing = GetWindowDrawList();
-
 	const ImDrawListFlags savedFlags = drawing->Flags;
 	drawing->Flags |= ImDrawListFlags_AntiAliasedLines | ImDrawListFlags_AntiAliasedFill;
 
 	drawing->AddRectFilled(start, end, hovered ? hoverColor : background, 11.0f);
-	drawing->AddRect(start, end, border, 11.0f);
+	if ((border >> 24) != 0)
+		drawing->AddRect(start, end, border, 11.0f);
 
-	DrawToolbarIcon(icon, {start.x + padding, centerY - iconSize * 0.5f}, textColor);
+	const float iconX = std::round(start.x + padding);
+	const float iconY = std::round(centerY - iconSize * 0.5f);
+	DrawToolbarIcon(icon, {iconX, iconY}, textColor);
 
-	const float textX = start.x + padding + iconSize + gap;
-	drawing->AddText(font, fontSize, {textX, centerY - fontSize * 0.5f}, textColor, label);
+	const float textX = std::round(start.x + padding + iconSize + gap);
+	const float textY = std::round(centerY - textSize.y * 0.5f) - 1.0f;
+	drawing->AddText(font, fontSize, {textX, textY}, textColor, label);
 
-	const ImVec2 markCenter = {end.x - padding - 3, centerY};
-
-	if (mark == ToolbarMark::Arrow) {
-		drawing->PathLineTo({markCenter.x - 3.5f, centerY - 1.5f});
-		drawing->PathLineTo({markCenter.x, centerY + 2.0f});
-		drawing->PathLineTo({markCenter.x + 3.5f, centerY - 1.5f});
-		drawing->PathStroke(textColor, 0, 1.0f);
-	} else if (mark == ToolbarMark::BlueDot || mark == ToolbarMark::YellowDot) {
-		const ImU32 dotColor = mark == ToolbarMark::BlueDot
+	const ImVec2 markCenter = {std::round(end.x - padding - markWidth * 0.5f), std::round(centerY)};
+	if (mark == ToolbarMark::Arrow)
+		DrawArrow(markCenter, textColor, false);
+	else if (mark == ToolbarMark::BlueDot || mark == ToolbarMark::YellowDot) {
+		const ImU32 dotColor = (mark == ToolbarMark::BlueDot)
 									? IM_COL32(43, 135, 171, 255)
 									: IM_COL32(250, 194, 38, 255);
 		drawing->AddCircleFilled(markCenter, 3.0f, dotColor);
 	}
 
 	drawing->Flags = savedFlags;
+	if (hovered)
+		SetMouseCursor(ImGuiMouseCursor_Hand);
 
-	if (hovered) SetMouseCursor(ImGuiMouseCursor_Hand);
 	return clicked;
+}
+
+std::vector<ImRect>& OverlayInputRects() {
+	static std::vector<ImRect> rects;
+	return rects;
+}
+
+void RegisterInputItem() {
+	ImRect rect(GetItemRectMin(), GetItemRectMax());
+	rect.ClipWith(GetCurrentWindow()->ClipRect);
+	if (rect.GetWidth() > 0 && rect.GetHeight() > 0)
+		OverlayInputRects().push_back(rect);
+}
+
+void RegisterInputWindow() {
+	OverlayInputRects().push_back(GetCurrentWindow()->OuterRectClipped);
+}
+
+void DrawMessage(const char* id, const char* text) {
+	const float width = ImMax(1.0f, GetContentRegionAvail().x);
+	const ImVec2 size = CalcTextSize(text, nullptr, false, width);
+
+	PushStyleVar(ImGuiStyleVar_FramePadding, {0, 0});
+	PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+	PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
+	InputTextMultiline(id, const_cast<char*>(text), std::strlen(text) + 1,
+						{ImMin(width, size.x + 1), size.y + 1},
+						ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
+	PopStyleColor();
+	PopStyleVar(2);
+
+	RegisterInputItem();
 }

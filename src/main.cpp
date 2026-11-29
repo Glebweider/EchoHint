@@ -10,7 +10,10 @@
 #include "imgui_internal.h"
 #include "imgui_impl_win32.h"
 #include "imgui_impl_dx11.h"
+#include "core/Settings.h"
 #include "ui/OverlayUI.h"
+#include "ui/Widgets.h"
+#include "ui/panels/WidgetPanel.h"
 
 using namespace ImGui;
 using namespace std;
@@ -37,8 +40,7 @@ static LRESULT CALLBACK HandleWindowMessage(HWND window, UINT message, WPARAM ke
 		return 1;
 
 	switch (message) {
-		case WM_KEYDOWN:
-			if (key == VK_ESCAPE) {
+		case WM_KEYDOWN: if (key == VK_ESCAPE) {
 				PostMessageW(window, WM_CLOSE, 0, 0);
 				return 0;
 			}
@@ -51,11 +53,12 @@ static LRESULT CALLBACK HandleWindowMessage(HWND window, UINT message, WPARAM ke
 	return DefWindowProcW(window, message, key, data);
 }
 
-static HWND CreateOverlayWindow(HINSTANCE application) {
-	const wchar_t* className = L"EchoHintOverlay";
+static HWND CreateOverlayWindow(HINSTANCE application, HWND owner = nullptr) {
+	const wchar_t* className = owner ? L"EchoHintInput" : L"EchoHintOverlay";
 
 	WNDCLASSW windowClass{};
-	windowClass.lpfnWndProc = HandleWindowMessage;
+	windowClass.lpfnWndProc = owner ? HandleWindowMessage : DefWindowProcW;
+	if (owner) windowClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
 	windowClass.hInstance = application;
 	windowClass.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); // Стрелка
 	windowClass.lpszClassName = className;
@@ -72,7 +75,8 @@ static HWND CreateOverlayWindow(HINSTANCE application) {
 	const int desktopWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
 	const int desktopHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
 	HWND window = CreateWindowExW(
-		WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW,
+		WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW |
+		(owner ? 0 : WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP),
 		className,
 		L"EchoHint",
 		WS_POPUP,
@@ -80,7 +84,7 @@ static HWND CreateOverlayWindow(HINSTANCE application) {
 		desktopTop,
 		desktopWidth,
 		desktopHeight,
-		nullptr,
+		owner,
 		nullptr,
 		application,
 		nullptr
@@ -179,6 +183,7 @@ static void LoadInterfaceFont() {
 		&config,
 		iconRange
 	);
+	WidgetPanel::LoadFonts(fontsDirectory);
 }
 
 static void UpdateOverlayRegion(HWND window) {
@@ -193,14 +198,7 @@ static void UpdateOverlayRegion(HWND window) {
 
 	const ImVec2 origin = GetMainViewport()->Pos;
 
-	for (ImGuiWindow* panel : GetCurrentContext()->Windows) {
-		if (!panel->Active || panel->Hidden || (panel->Flags & ImGuiWindowFlags_NoMouseInputs))
-			continue;
-
-		const ImRect& rect = panel->OuterRectClipped;
-		if (rect.Min.x >= rect.Max.x || rect.Min.y >= rect.Max.y)
-			continue;
-
+	for (const ImRect& rect : OverlayInputRects()) {
 		SetRectRgn(
 			panelRegion,
 			static_cast<int>(floor(rect.Min.x - origin.x)),
@@ -219,6 +217,11 @@ static void UpdateOverlayRegion(HWND window) {
 	// После успешного SetWindowRgn памятью region управляет Windows.
 	if (sameRegion || !SetWindowRgn(window, region, TRUE))
 		DeleteObject(region);
+}
+
+static void SetOverlayOpacity(HWND visual, const UiState& state) {
+	const float opacity = state.showMain ? 1.0f : clamp(state.opacity, 0.0f, 1.0f);
+	SetLayeredWindowAttributes(visual, 0, static_cast<BYTE>(opacity * 255.0f + 0.5f), LWA_ALPHA);
 }
 
 // точка входа приложения WinMain
@@ -242,8 +245,7 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 	IMGUI_CHECKVERSION();
 	CreateContext();
 
-	// TODO: Оптимизировать получение
-	ImGuiIO GIO = GetIO();
+	ImGuiIO& GIO = GetIO();
 	GIO.IniFilename = nullptr;
 	GIO.ConfigWindowsMoveFromTitleBarOnly = true;
 	GIO.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
@@ -251,13 +253,39 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 	LoadInterfaceFont();
 	SetupOverlayStyle();
 
-	ImGui_ImplWin32_Init(window);
+	// The visual stays click-through. Its owned input window only covers interactive items.
+	HWND inputWindow = CreateOverlayWindow(application, window);
+	if (!inputWindow || !SetLayeredWindowAttributes(inputWindow, 0, 1, LWA_ALPHA)) {
+		MessageBoxW(window, L"Не удалось создать окно ввода.", L"EchoHint", MB_ICONERROR);
+		ReleaseGraphics(graphics);
+		DestroyWindow(window);
+		return 1;
+	}
+	ImGui_ImplWin32_Init(inputWindow);
 	ImGui_ImplDX11_Init(graphics.device, graphics.context);
 
 	ShowWindow(window, SW_SHOWNOACTIVATE);
 
 	UiState state;
+	LoadSettings(state);
 	bool running = true;
+	constexpr int toggleMainHotkey = 1;
+
+	const bool hotkeyReady = RegisterHotKey(inputWindow, toggleMainHotkey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F8);
+
+	if (!hotkeyReady) {
+		MessageBoxW(window, L"Не удалось зарегистрировать Ctrl + Alt + F8.",
+					L"EchoHint", MB_ICONWARNING);
+		state.showMain = true;
+	}
+
+	bool previousShowMain = state.showMain;
+	float previousOpacity = state.opacity;
+	SetOverlayOpacity(window, state);
+
+	if (state.hideApp)
+		if (!SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE))
+			OutputDebugStringW(L"EchoHint: не удалось исключить оверлей из захвата экрана.\n");
 
 	while (running) {
 		// Забираем события, накопившиеся с предыдущего кадра.
@@ -266,6 +294,11 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 			if (message.message == WM_QUIT) {
 				running = false;
 				break;
+			}
+			if (message.message == WM_HOTKEY && message.wParam == toggleMainHotkey) {
+				state.showMain = !state.showMain;
+				MarkSettingsChanged();
+				continue;
 			}
 
 			TranslateMessage(&message);
@@ -280,11 +313,23 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 		ImGui_ImplWin32_NewFrame();
 		NewFrame();
 
+		OverlayInputRects().clear();
 		DrawOverlayUI(state);
+		UpdateSettings(state);
+
+		if (!hotkeyReady)
+			state.showMain = true;
+
+		if (state.showMain != previousShowMain || state.opacity != previousOpacity) {
+			SetOverlayOpacity(window, state);
+			previousShowMain = state.showMain;
+			previousOpacity = state.opacity;
+		}
 
 		// Очищаем слой цветом прозрачности и рисуем поверх него панели.
 		Render();
-		UpdateOverlayRegion(window);
+		UpdateOverlayRegion(inputWindow);
+		if (!IsWindowVisible(inputWindow)) ShowWindow(inputWindow, SW_SHOWNOACTIVATE);
 
 		const float transparentBackground[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 		graphics.context->OMSetRenderTargets(1, &graphics.renderTarget, nullptr);
@@ -293,6 +338,8 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 		ImGui_ImplDX11_RenderDrawData(GetDrawData());
 		graphics.swapChain->Present(1, 0);
 	}
+
+	FlushSettings(state);
 
 	ImGui_ImplDX11_Shutdown();
 	ImGui_ImplWin32_Shutdown();

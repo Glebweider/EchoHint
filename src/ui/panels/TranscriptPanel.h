@@ -1,4 +1,4 @@
 ﻿#pragma once
 
 
-void DrawTranscriptPanel();
+void DrawTranscriptPanel(UiState& state);
