@@ -2,6 +2,7 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <dcomp.h>
+#include <wrl/client.h>
 #include <filesystem>
 #include <cmath>
 #pragma comment(lib, "dcomp.lib")
@@ -35,12 +36,61 @@ struct Graphics {
 	IDCompositionVisual* dcompVisual = nullptr;
 };
 
+namespace {
+	bool dismissMenus = false;
+	bool watchingMenuClicks = false;
+
+	void WatchMenuClicks(HWND window, bool enabled) {
+		if (watchingMenuClicks == enabled)
+			return;
+
+		RAWINPUTDEVICE mouse{};
+		mouse.usUsagePage = 1;
+		mouse.usUsage = 2;
+		mouse.dwFlags = enabled ? RIDEV_INPUTSINK : RIDEV_REMOVE;
+		mouse.hwndTarget = enabled ? window : nullptr;
+
+		if (RegisterRawInputDevices(&mouse, 1, sizeof(mouse)))
+			watchingMenuClicks = enabled;
+	}
+
+	void CheckOutsideClick(HWND window, HRAWINPUT handle) {
+		if (!watchingMenuClicks || !IsWindowEnabled(window) || GetCapture() == window)
+			return;
+
+		RAWINPUT input{};
+		UINT size = sizeof(input);
+		if (GetRawInputData(handle, RID_INPUT, &input, &size, sizeof(RAWINPUTHEADER)) != size ||
+			input.header.dwType != RIM_TYPEMOUSE)
+			return;
+
+		constexpr USHORT kClick = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN |
+			RI_MOUSE_MIDDLE_BUTTON_DOWN;
+		if (!(input.data.mouse.usButtonFlags & kClick))
+			return;
+
+		const DWORD position = GetMessagePos();
+		const POINT point = {static_cast<short>(LOWORD(position)), static_cast<short>(HIWORD(position))};
+		if (WindowFromPoint(point) != window)
+			dismissMenus = true;
+	}
+}
+
 static LRESULT CALLBACK HandleWindowMessage(HWND window, UINT message, WPARAM key, LPARAM data) {
 	// Сначала даём ImGui обработать движение мыши, нажатия и перетаскивание.
 	if (ImGui_ImplWin32_WndProcHandler(window, message, key, data))
 		return 1;
 
 	switch (message) {
+		case WM_INPUT:
+			CheckOutsideClick(window, reinterpret_cast<HRAWINPUT>(data));
+			break;
+
+		case WM_ACTIVATEAPP:
+			if (!key && watchingMenuClicks && IsWindowEnabled(window))
+				dismissMenus = true;
+			break;
+
 		case WM_KEYDOWN: if (key == VK_ESCAPE) {
 				PostMessageW(window, WM_CLOSE, 0, 0);
 				return 0;
@@ -102,16 +152,19 @@ static bool CreateGraphics(HWND window, Graphics& graphics) {
 	if (FAILED(hr))
 		return false;
 
-	IDXGIDevice* dxgiDevice = nullptr;
-	IDXGIAdapter* adapter = nullptr;
-	IDXGIFactory2* factory = nullptr;
+	using Microsoft::WRL::ComPtr;
+	ComPtr<IDXGIDevice> dxgiDevice;
+	ComPtr<IDXGIAdapter> adapter;
+	ComPtr<IDXGIFactory2> factory;
 
-	graphics.device->QueryInterface(IID_PPV_ARGS(&dxgiDevice));
-	dxgiDevice->GetAdapter(&adapter);
-	adapter->GetParent(IID_PPV_ARGS(&factory));
+	if (FAILED(graphics.device->QueryInterface(IID_PPV_ARGS(dxgiDevice.GetAddressOf()))) ||
+		FAILED(dxgiDevice->GetAdapter(adapter.GetAddressOf())) ||
+		FAILED(adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf()))))
+		return false;
 
 	RECT rc{};
-	GetClientRect(window, &rc);
+	if (!GetClientRect(window, &rc))
+		return false;
 
 	DXGI_SWAP_CHAIN_DESC1 scd{};
 	scd.Width = rc.right - rc.left;
@@ -123,29 +176,22 @@ static bool CreateGraphics(HWND window, Graphics& graphics) {
 	scd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
 	scd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
 
-	hr = factory->CreateSwapChainForComposition(graphics.device, &scd, nullptr, &graphics.swapChain);
-	factory->Release();
-	adapter->Release();
-	if (FAILED(hr)) {
-		dxgiDevice->Release();
+	if (FAILED(factory->CreateSwapChainForComposition(graphics.device, &scd, nullptr, &graphics.swapChain)))
 		return false;
-	}
 
-	DCompositionCreateDevice(dxgiDevice, IID_PPV_ARGS(&graphics.dcompDevice));
-	dxgiDevice->Release();
+	if (FAILED(DCompositionCreateDevice(dxgiDevice.Get(), IID_PPV_ARGS(&graphics.dcompDevice))) ||
+		FAILED(graphics.dcompDevice->CreateTargetForHwnd(window, TRUE, &graphics.dcompTarget)) ||
+		FAILED(graphics.dcompDevice->CreateVisual(&graphics.dcompVisual)) ||
+		FAILED(graphics.dcompVisual->SetContent(graphics.swapChain)) ||
+		FAILED(graphics.dcompTarget->SetRoot(graphics.dcompVisual)) ||
+		FAILED(graphics.dcompDevice->Commit()))
+		return false;
 
-	graphics.dcompDevice->CreateTargetForHwnd(window, TRUE, &graphics.dcompTarget);
-	graphics.dcompDevice->CreateVisual(&graphics.dcompVisual);
-	graphics.dcompVisual->SetContent(graphics.swapChain);
-	graphics.dcompTarget->SetRoot(graphics.dcompVisual);
-	graphics.dcompDevice->Commit();
+	ComPtr<ID3D11Texture2D> frameBuffer;
+	if (FAILED(graphics.swapChain->GetBuffer(0, IID_PPV_ARGS(frameBuffer.GetAddressOf()))))
+		return false;
 
-	ID3D11Texture2D* frameBuffer = nullptr;
-	graphics.swapChain->GetBuffer(0, IID_PPV_ARGS(&frameBuffer));
-	hr = graphics.device->CreateRenderTargetView(frameBuffer, nullptr, &graphics.renderTarget);
-	frameBuffer->Release();
-
-	return SUCCEEDED(hr);
+	return SUCCEEDED(graphics.device->CreateRenderTargetView(frameBuffer.Get(), nullptr, &graphics.renderTarget));
 }
 
 static void ReleaseGraphics(Graphics& graphics) {
@@ -304,14 +350,6 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 				MarkSettingsChanged();
 				continue;
 			}
-			if (!hotkeyReady)
-				state.showMain = true;
-			if (state.showMain != previousShowMain || state.opacity != previousOpacity) {
-				SetOverlayOpacity(window, state);
-				previousShowMain = state.showMain;
-				previousOpacity = state.opacity;
-			}
-
 			TranslateMessage(&message);
 			DispatchMessageW(&message);
 		}
@@ -323,6 +361,11 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 		ImGui_ImplDX11_NewFrame();
 		ImGui_ImplWin32_NewFrame();
 		NewFrame();
+
+		if (dismissMenus || !state.showMain) {
+			ClosePopupsOverWindow(nullptr, false);
+			dismissMenus = false;
+		}
 
 		OverlayInputRects().clear();
 		DrawOverlayUI(state);
@@ -340,6 +383,7 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 		// Очищаем слой цветом прозрачности и рисуем поверх него панели.
 		Render();
 		UpdateOverlayRegion(inputWindow);
+		WatchMenuClicks(inputWindow, !GetCurrentContext()->OpenPopupStack.empty());
 		if (!IsWindowVisible(inputWindow)) ShowWindow(inputWindow, SW_SHOWNOACTIVATE);
 
 		const float transparentBackground[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -348,8 +392,18 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 
 		ImGui_ImplDX11_RenderDrawData(GetDrawData());
 		graphics.swapChain->Present(1, 0);
+
+		// Команды ImGui текущего кадра уже использовали текстуры миниатюр.
+		erase_if(state.pendingImages, [](AttachedImage& image) {
+			if (!image.removeAfterRender)
+				return false;
+
+			ReleaseAttachedImage(image);
+			return true;
+		});
 	}
 
+	WatchMenuClicks(inputWindow, false);
 	FlushSettings(state);
 	for (AttachedImage& img : state.pendingImages) {
 		ReleaseAttachedImage(img);

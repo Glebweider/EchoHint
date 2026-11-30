@@ -35,11 +35,6 @@ namespace {
 		const char* filesBadge;
 	};
 
-	const PromptInfo kDemoPrompt = {
-		"Технический ассистент",
-		"2 файла"
-	};
-
 	const vector<AnswerItem> kDemoAnswers = {
 		{
 			"Gemini",
@@ -270,8 +265,7 @@ namespace {
 			draw->AddLine({xCenter.x + 3.5f, xCenter.y - 3.5f}, {xCenter.x - 3.5f, xCenter.y + 3.5f}, xColor, 1.4f);
 
 			if (removed) {
-				ReleaseAttachedImage(state.pendingImages[i]);
-				state.pendingImages.erase(state.pendingImages.begin() + static_cast<ptrdiff_t>(i));
+				state.pendingImages[i].removeAfterRender = true;
 				PopID();
 				break;
 			}
@@ -308,7 +302,9 @@ namespace {
 		if ((enterPressed || sendClicked) && (promptBuffer[0] != '\0' || !state.pendingImages.empty())) {
 			// TODO: отправка запроса promptBuffer и state.pendingImages в нейросеть
 			promptBuffer[0] = '\0';
-			state.pendingImages.clear();
+			for (AttachedImage& image : state.pendingImages) {
+				image.removeAfterRender = true;
+			}
 		}
 	}
 }
@@ -325,7 +321,13 @@ void DrawAnswersPanel(UiState& state) {
 		if (wasOpen != state.showAnswers)
 			MarkSettingsChanged();
 
-		DrawPromptBar(kDemoPrompt);
+		const auto& prompt = state.prompts.items[state.prompts.selected];
+		const size_t count = prompt.files.size();
+		const bool teens = count % 100 >= 11 && count % 100 <= 14;
+		const char* suffix = !teens && count % 10 == 1 ? " файл" :
+			!teens && count % 10 >= 2 && count % 10 <= 4 ? " файла" : " файлов";
+		const string filesBadge = to_string(count) + suffix;
+		DrawPromptBar({prompt.title.c_str(), filesBadge.c_str()});
 
 		const float attachmentsHeight = CalcAttachmentsHeight(state, GetWindowWidth() - 20.0f);
 		if (BeginBody("##answers", -(kComposerHeight + attachmentsHeight))) {

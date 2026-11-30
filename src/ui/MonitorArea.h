@@ -3,10 +3,8 @@
 #include <windows.h>
 #include "imgui.h"
 
-// Рабочая область основного монитора в координатах
-inline RECT GetPrimaryMonitorArea() {
-	// В Windows точка (0, 0) находится на основном мониторе
-	HMONITOR monitor = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+// Рабочая область монитора в координатах оверлея.
+inline RECT GetMonitorArea(HMONITOR monitor) {
 
 	MONITORINFO info{};
 	info.cbSize = sizeof(info);
@@ -23,4 +21,8 @@ inline RECT GetPrimaryMonitorArea() {
 	ScreenToClient(overlay, &bottomRight);
 
 	return {topLeft.x, topLeft.y, bottomRight.x, bottomRight.y};
+}
+
+inline RECT GetPrimaryMonitorArea() {
+	return GetMonitorArea(MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY));
 }

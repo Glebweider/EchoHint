@@ -4,6 +4,8 @@
 #include "ui/UiState.h"
 #include <filesystem>
 #include <fstream>
+#include <sstream>
+#include <cmath>
 #include <string>
 #include <dpapi.h>
 
@@ -28,7 +30,14 @@ void MarkSettingsChanged() {
 }
 
 // Вызывается каждый кадр. Пока изменений нет, проверяет только один bool.
-void UpdateSettings(const UiState& state) {
+void UpdateSettings(UiState& state) {
+	static auto nextFileCheck = SettingsClock::now();
+	if (SettingsClock::now() >= nextFileCheck) {
+		nextFileCheck = SettingsClock::now() + seconds(5);
+		if (PrunePromptFiles(state.prompts))
+			MarkSettingsChanged();
+	}
+
 	if (!settingsChanged || (SettingsClock::now() < saveAfter))
 		return;
 
@@ -128,11 +137,36 @@ string UnprotectString(string_view hex) {
 	return plain;
 }
 
+namespace {
+	template<typename T>
+	T ReadNumber(const string& value, T current, T minimum, T maximum) {
+		istringstream input(value);
+		input.imbue(locale::classic());
+
+		T number{};
+		if (!(input >> number) || !std::isfinite(static_cast<double>(number)))
+			return current;
+
+		input >> ws;
+		if (!input.eof())
+			return current;
+
+		return clamp(number, minimum, maximum);
+	}
+}
+
 void LoadSettings(UiState& state) {
 	ifstream file(GetSettingsPath());
 	string line;
 
 	while (getline(file, line)) {
+		if (line == "[prompts-v1]") {
+			ReadPrompts(file, state.prompts);
+			if (PrunePromptFiles(state.prompts))
+				MarkSettingsChanged();
+			break;
+		}
+
 		const size_t eq = line.find('=');
 		if (eq == string::npos)
 			continue;
@@ -149,15 +183,15 @@ void LoadSettings(UiState& state) {
 		else if (key == "showAnswers")
 			state.showAnswers = (val == "1");
 		else if (key == "opacity")
-			state.opacity = clamp(stof(val), 0.35f, 1.0f);
+			state.opacity = ReadNumber(val, state.opacity, 0.35f, 1.0f);
 		else if (key == "pinnedMode")
-			state.pinnedMode = static_cast<PinnedMode>(clamp(stoi(val), 0, 1));
+			state.pinnedMode = static_cast<PinnedMode>(ReadNumber(val, static_cast<int>(state.pinnedMode), 0, 1));
 		else if (key == "modelIndex")
-			state.modelIndex = clamp(stoi(val), 0, static_cast<int>(GetAiModels().size()) - 1);
+			state.modelIndex = ReadNumber(val, state.modelIndex, 0, static_cast<int>(GetAiModels().size()) - 1);
 		else if (key == "translationIndex")
-			state.translationIndex = clamp(stoi(val), 0, static_cast<int>(GetTranslationOptions().size()) - 1);
+			state.translationIndex = ReadNumber(val, state.translationIndex, 0, static_cast<int>(GetTranslationOptions().size()) - 1);
 		else if (key == "updateChannel")
-			state.updateChannel = clamp(stoi(val), 0, static_cast<int>(GetUpdateChannels().size()) - 1);
+			state.updateChannel = ReadNumber(val, state.updateChannel, 0, static_cast<int>(GetUpdateChannels().size()) - 1);
 		else if (key == "apiKey") {
 			const string decrypted = UnprotectString(val);
 			strncpy_s(state.apiKey, decrypted.c_str(), sizeof(state.apiKey) - 1);
@@ -169,6 +203,10 @@ void LoadSettings(UiState& state) {
 bool SaveSettings(const UiState& state) {
 	const fs::path& path = GetSettingsPath();
 	if (path.empty())
+		return false;
+
+	const string protectedKey = ProtectString(state.apiKey);
+	if (state.apiKey[0] && protectedKey.empty())
 		return false;
 
 	fs::path temporary = path;
@@ -187,7 +225,8 @@ bool SaveSettings(const UiState& state) {
 	file << "modelIndex=" << state.modelIndex << '\n';
 	file << "translationIndex=" << state.translationIndex << '\n';
 	file << "updateChannel=" << state.updateChannel << '\n';
-	file << "apiKey=" << ProtectString(state.apiKey) << '\n';
+	file << "apiKey=" << protectedKey << '\n';
+	WritePrompts(file, state.prompts);
 	file.close();
 
 	if (file && MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))

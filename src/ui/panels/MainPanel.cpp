@@ -1,4 +1,7 @@
-﻿#include "core/AudioSources.h"
+﻿#include "UpdatesPopover.h"
+#include "core/AppConfig.h"
+#include "PromptPopover.h"
+#include "core/AudioSources.h"
 #include "core/Settings.h"
 #include "imgui.h"
 #include "ui/MonitorArea.h"
@@ -176,7 +179,7 @@ namespace {
 
 		size_t endByte = 0;
 		int letters = 0;
-		while (endByte < sourceName.size() && letters < 16) {
+		while (endByte < sourceName.size() && letters < 32) {
 			++endByte;
 			while (endByte < sourceName.size() && (sourceName[endByte] & 0xC0) == 0x80) {
 				++endByte;
@@ -659,8 +662,9 @@ namespace {
 			// Версия клиента и канал обновлений
 			const ImVec2 verPos = GetCursorScreenPos();
 			DrawPanelText(verPos, "Версия клиента", 11.0f, IM_COL32(148, 163, 184, 255));
+			const string buildLabel = string(AppConfig::kClientVersion) + " (x64 DirectX 11)";
 			GetWindowDrawList()->AddText(GetFont(), 14.0f, {verPos.x, verPos.y + 15.0f},
-										IM_COL32(226, 232, 240, 255), "v2.4.1 (x64 DirectX 11)");
+										IM_COL32(226, 232, 240, 255), buildLabel.c_str());
 
 			const char* checkText = state.checkingUpdates ? "Поиск..." : "Проверить";
 			const float checkBtnWidth = GetFont()->CalcTextSizeA(17.0f, FLT_MAX, 0, checkText).x + 20.0f;
@@ -698,9 +702,20 @@ namespace {
 }
 
 void DrawMainPanel(UiState& state) {
-	SetNextWindowPos({GetMainViewport()->GetCenter().x, 32.f}, ImGuiCond_Appearing, ImVec2(0.5f, 0.f));
-	SetNextWindowSize({0.0f, 0.0f});
-	SetNextWindowSizeConstraints({0.0f, 0.0f}, {1226.0f, FLT_MAX});
+	const RECT primary = GetPrimaryMonitorArea();
+	RECT area = primary;
+	ImGuiWindow* previous = FindWindowByName("Main");
+	if (previous) {
+		const ImVec2 center = previous->Rect().GetCenter();
+		POINT point = {static_cast<LONG>(center.x), static_cast<LONG>(center.y)};
+		HWND overlay = static_cast<HWND>(GetMainViewport()->PlatformHandleRaw);
+		ClientToScreen(overlay, &point);
+		area = GetMonitorArea(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST));
+	}
+
+	SetNextWindowPos({(primary.left + primary.right) * 0.5f, primary.top + 32.f},
+					ImGuiCond_Appearing, {0.5f, 0.f});
+	SetNextWindowSizeConstraints({0, 0}, {static_cast<float>(area.right - area.left), FLT_MAX});
 
 	ImGuiStyle& style = GetStyle();
 	const ImGuiStyle oldStyle = style;
@@ -711,8 +726,17 @@ void DrawMainPanel(UiState& state) {
 	style.Colors[ImGuiCol_WindowBg] = ColorConvertU32ToFloat4(IM_COL32(18, 20, 27, 255));
 	style.Colors[ImGuiCol_Border] = ColorConvertU32ToFloat4(IM_COL32(24, 25, 29, 255));
 
-	Begin("Main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+	Begin("Main", nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse |
+		ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize |
+		ImGuiWindowFlags_HorizontalScrollbar);
 	style = oldStyle;
+
+	if (!IsMouseDown(ImGuiMouseButton_Left)) {
+		const ImVec2 pos = GetWindowPos();
+		const float left = static_cast<float>(area.left);
+		const float maxX = max(left, area.right - GetWindowWidth());
+		SetWindowPos({clamp(pos.x, left, maxX), pos.y});
+	}
 	RegisterInputWindow();
 
 	if (state.showMain) {
@@ -743,12 +767,10 @@ void DrawMainPanel(UiState& state) {
 
 		DrawToolbarDivider();
 		SetCursorPosY(rowTop + 1);
-		DrawToolbarButton("Тех. ассистент", ToolbarIcon::Document,
-						ToolbarStyle::Normal, ToolbarMark::Arrow);
+		DrawPromptMenu(state);
 
 		SameLine(0, 8);
-		DrawToolbarButton("Обновить v2.5.0", ToolbarIcon::Download,
-						ToolbarStyle::Update, ToolbarMark::BlueDot);
+		DrawUpdatesMenu(state);
 
 		SameLine(0, 8);
 		const bool hasApiKey = strlen(state.apiKey) >= 8;

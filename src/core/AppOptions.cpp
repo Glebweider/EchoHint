@@ -1,34 +1,11 @@
 ﻿#include "core/AppOptions.h"
 #include <algorithm>
-#include <array>
+#include "core/AppConfig.h"
 
 using namespace std;
 
 
-namespace {
-	constexpr array<OptionItem, 3> kAiModels = {
-		{
-			{"gemini-2.5-flash", "gemini-2.5-flash", "2.5-flash"},
-			{"gemini-2.5-pro", "gemini-2.5-pro", "2.5-pro"},
-			{"gpt-4o", "gpt-4o", "gpt-4o"}
-		}
-	};
-
-	constexpr array<OptionItem, 3> kTranslations = {
-		{
-			{"en-ru", "EN → RU", "EN → RU"},
-			{"ru-en", "RU → EN", "RU → EN"},
-			{"auto", "Автовыбор", "AUTO"}
-		}
-	};
-
-	constexpr array<OptionItem, 2> kUpdateChannels = {
-		{
-			{"stable", "Stable (Релизы)", "Stable"},
-			{"beta", "Beta (Ранний доступ)", "Beta"}
-		}
-	};
-}
+using namespace AppConfig;
 
 span<const OptionItem> GetAiModels() {
 	return kAiModels;

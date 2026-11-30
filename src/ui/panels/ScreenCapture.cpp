@@ -167,3 +167,60 @@ bool CaptureScreenRegionToPng(RECT virtualRect, AttachedImage& outImage) {
 	
 	return encoded;
 }
+#include <wrl/client.h>
+#include <algorithm>
+
+ID3D11ShaderResourceView* LoadFilePreview(const std::filesystem::path& path, int& width, int& height) {
+	using Microsoft::WRL::ComPtr;
+
+	if (!gCaptureDevice)
+		return nullptr;
+
+	ComPtr<IWICImagingFactory> factory;
+	ComPtr<IWICBitmapDecoder> decoder;
+	ComPtr<IWICBitmapFrameDecode> frame;
+	if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+			IID_PPV_ARGS(factory.GetAddressOf()))) ||
+		FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+			WICDecodeMetadataCacheOnDemand, decoder.GetAddressOf())) ||
+		FAILED(decoder->GetFrame(0, frame.GetAddressOf())))
+		return nullptr;
+
+	UINT sourceWidth, sourceHeight;
+	if (FAILED(frame->GetSize(&sourceWidth, &sourceHeight)) || !sourceWidth || !sourceHeight)
+		return nullptr;
+
+	const double scale = std::min(1.0, 480.0 / std::max(sourceWidth, sourceHeight));
+	width = std::max(1, static_cast<int>(sourceWidth * scale));
+	height = std::max(1, static_cast<int>(sourceHeight * scale));
+
+	ComPtr<IWICBitmapScaler> scaler;
+	ComPtr<IWICFormatConverter> converter;
+	if (FAILED(factory->CreateBitmapScaler(scaler.GetAddressOf())) ||
+		FAILED(scaler->Initialize(frame.Get(), width, height, WICBitmapInterpolationModeFant)) ||
+		FAILED(factory->CreateFormatConverter(converter.GetAddressOf())) ||
+		FAILED(converter->Initialize(scaler.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone,
+			nullptr, 0, WICBitmapPaletteTypeCustom)))
+		return nullptr;
+
+	std::vector<BYTE> pixels(width * height * 4);
+	if (FAILED(converter->CopyPixels(nullptr, width * 4, static_cast<UINT>(pixels.size()), pixels.data())))
+		return nullptr;
+
+	D3D11_TEXTURE2D_DESC desc{};
+	desc.Width = width;
+	desc.Height = height;
+	desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
+	desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+	desc.Usage = D3D11_USAGE_IMMUTABLE;
+	desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+
+	D3D11_SUBRESOURCE_DATA data{pixels.data(), static_cast<UINT>(width * 4), 0};
+	ComPtr<ID3D11Texture2D> texture;
+	ComPtr<ID3D11ShaderResourceView> view;
+	if (FAILED(gCaptureDevice->CreateTexture2D(&desc, &data, texture.GetAddressOf())) ||
+		FAILED(gCaptureDevice->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf())))
+		return nullptr;
+
+	return view.Detach();
+}
