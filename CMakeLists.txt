@@ -41,6 +41,8 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
         uuid
         crypt32
         shell32
+        winhttp
+        windowsapp
         windowscodecs
 )
 

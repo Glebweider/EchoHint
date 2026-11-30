@@ -1,4 +1,6 @@
-﻿#include "WidgetPanel.h"
+﻿#include "core/ChatClient.h"
+#include <future>
+#include "WidgetPanel.h"
 #include "core/AppOptions.h"
 #include "core/Settings.h"
 #include "imgui_internal.h"
@@ -35,14 +37,33 @@ namespace {
 		const char* filesBadge;
 	};
 
-	const vector<AnswerItem> kDemoAnswers = {
-		{
-			"Gemini",
-			"135 ms",
-			"В WinAPI переключение между режимами выполняется мгновенно через SetWindowLongPtr(hwnd, "
-			"GWL_EXSTYLE, ...) с добавлением или снятием флага WS_EX_TRANSPARENT."
+	vector<AnswerItem> answers;
+	future<string> pendingAnswer;
+	string pendingModel;
+	char promptBuffer[1024]{};
+	string sentText;
+	vector<vector<unsigned char>> sentImages;
+
+	void CollectAnswer(UiState& state) {
+		if (!pendingAnswer.valid() || pendingAnswer.wait_for(chrono::seconds(0)) != future_status::ready)
+			return;
+
+		try {
+			string reply = pendingAnswer.get();
+			answers.push_back({pendingModel, "", move(reply)});
+			if (sentText == promptBuffer)
+				promptBuffer[0] = '\0';
+			for (auto& image : state.pendingImages) {
+				if (find(sentImages.begin(), sentImages.end(), image.pngBytes) != sentImages.end())
+					image.removeAfterRender = true;
+			}
+		} catch (const exception& error) {
+			answers.push_back({pendingModel, "Ошибка", error.what()});
+		} catch (...) {
+			answers.push_back({pendingModel, "Ошибка", "Не удалось обработать ответ сервера."});
 		}
-	};
+		sentImages.clear();
+	}
 
 	void DrawPaperclipIcon(ImDrawList* draw, ImVec2 origin, ImU32 color) {
 		auto pt = [origin](float x, float y) {
@@ -290,26 +311,40 @@ namespace {
 		const float sendX = right - 46.0f;
 		const float inputWidth = sendX - 6.0f - inputLeft;
 
-		static char promptBuffer[1024]{};
 
 		if (DrawAttachButton({pos.x + 10.0f, rowY})) {
 			// TODO: открытие диалога выбора файлов
 		}
 
 		const bool enterPressed = DrawPromptInput({inputLeft, rowY}, inputWidth, promptBuffer, sizeof(promptBuffer));
+		BeginDisabled(pendingAnswer.valid());
 		const bool sendClicked = DrawSendButton({sendX, rowY});
+		EndDisabled();
 
-		if ((enterPressed || sendClicked) && (promptBuffer[0] != '\0' || !state.pendingImages.empty())) {
-			// TODO: отправка запроса promptBuffer и state.pendingImages в нейросеть
-			promptBuffer[0] = '\0';
-			for (AttachedImage& image : state.pendingImages) {
-				image.removeAfterRender = true;
+		if (!pendingAnswer.valid() && (enterPressed || sendClicked) && (promptBuffer[0] || !state.pendingImages.empty())) {
+			const auto& prompt = state.prompts.items[state.prompts.selected];
+			ChatRequest request;
+			request.local = state.modelIndex == 0;
+			request.model = request.local ? state.localModel : GetAiModel(state.modelIndex).id;
+			if (!request.local)
+				request.token = state.apiTokens["deepseek"];
+			request.question = promptBuffer;
+			request.instruction = prompt.instruction;
+			request.files = prompt.files;
+			for (auto& image : state.pendingImages) {
+				if (!image.removeAfterRender)
+					request.images.push_back(image.pngBytes);
 			}
+			sentText = promptBuffer;
+			sentImages = request.images;
+			pendingModel = request.model;
+			pendingAnswer = async(launch::async, RequestChatAnswer, move(request));
 		}
 	}
 }
 
 void DrawAnswersPanel(UiState& state) {
+	CollectAnswer(state);
 	const RECT area = GetPrimaryMonitorArea();
 	const ImVec2 anchor = {area.right - 24.0f, area.top + 84.0f};
 	const ImVec2 pivot = {1.0f, 0.0f};
@@ -331,11 +366,13 @@ void DrawAnswersPanel(UiState& state) {
 
 		const float attachmentsHeight = CalcAttachmentsHeight(state, GetWindowWidth() - 20.0f);
 		if (BeginBody("##answers", -(kComposerHeight + attachmentsHeight))) {
-			for (size_t i = 0; i < kDemoAnswers.size(); ++i) {
+			if (pendingAnswer.valid())
+				TextDisabled("Модель отвечает…");
+			for (size_t i = 0; i < answers.size(); ++i) {
 				if (i > 0)
 					Dummy({0.0f, 8.0f});
 
-				DrawAnswerCard(kDemoAnswers[i], static_cast<int>(i));
+				DrawAnswerCard(answers[i], static_cast<int>(i));
 			}
 		}
 		EndChild();

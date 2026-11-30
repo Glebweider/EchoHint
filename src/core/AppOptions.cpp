@@ -1,11 +1,10 @@
 ﻿#include "core/AppOptions.h"
-#include <algorithm>
 #include "core/AppConfig.h"
+#include <algorithm>
 
 using namespace std;
-
-
 using namespace AppConfig;
+
 
 span<const OptionItem> GetAiModels() {
 	return kAiModels;

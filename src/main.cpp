@@ -2,11 +2,11 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <dcomp.h>
+#include <shellapi.h>
 #include <wrl/client.h>
 #include <filesystem>
 #include <cmath>
-#pragma comment(lib, "dcomp.lib")
-#pragma comment(lib, "gdi32.lib")
+#include <algorithm>
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "imgui_impl_win32.h"
@@ -17,15 +17,21 @@
 #include "ui/panels/ScreenCapture.h"
 #include "ui/panels/WidgetPanel.h"
 
+#pragma comment(lib, "dcomp.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "shell32.lib")
+
+
 using namespace ImGui;
 using namespace std;
 
-
-// Эта функция уже написана в imgui_impl_win32.cpp.
-// Объявление нужно, чтобы передавать ей сообщения Windows о мыши и клавиатуре.
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND window, UINT message, WPARAM key, LPARAM data);
+constexpr UINT WM_TRAYICON = WM_USER + 101;
+constexpr UINT ID_TRAY_TOGGLE = 2001;
+constexpr UINT ID_TRAY_EXIT = 2002;
+constexpr int kToggleMainHotkey = 1;
 
-// Объекты, которые DirectX создаёт для рисования.
+
 struct Graphics {
 	ID3D11Device* device = nullptr;
 	ID3D11DeviceContext* context = nullptr;
@@ -35,6 +41,7 @@ struct Graphics {
 	IDCompositionTarget* dcompTarget = nullptr;
 	IDCompositionVisual* dcompVisual = nullptr;
 };
+
 
 namespace {
 	bool dismissMenus = false;
@@ -64,8 +71,7 @@ namespace {
 			input.header.dwType != RIM_TYPEMOUSE)
 			return;
 
-		constexpr USHORT kClick = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN |
-			RI_MOUSE_MIDDLE_BUTTON_DOWN;
+		constexpr USHORT kClick = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN;
 		if (!(input.data.mouse.usButtonFlags & kClick))
 			return;
 
@@ -74,22 +80,56 @@ namespace {
 		if (WindowFromPoint(point) != window)
 			dismissMenus = true;
 	}
+
+	void AddTrayIcon(HWND hwnd) {
+		NOTIFYICONDATAW nid{};
+		nid.cbSize = sizeof(nid);
+		nid.hWnd = hwnd;
+		nid.uID = 1;
+		nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+		nid.uCallbackMessage = WM_TRAYICON;
+		nid.hIcon = LoadIconW(nullptr, reinterpret_cast<LPCWSTR>(IDI_APPLICATION));
+		wcscpy_s(nid.szTip, L"EchoHint");
+		Shell_NotifyIconW(NIM_ADD, &nid);
+	}
+
+	void RemoveTrayIcon(HWND hwnd) {
+		NOTIFYICONDATAW nid{};
+		nid.cbSize = sizeof(nid);
+		nid.hWnd = hwnd;
+		nid.uID = 1;
+		Shell_NotifyIconW(NIM_DELETE, &nid);
+	}
 }
 
 static LRESULT CALLBACK HandleWindowMessage(HWND window, UINT message, WPARAM key, LPARAM data) {
-	// Сначала даём ImGui обработать движение мыши, нажатия и перетаскивание.
 	if (ImGui_ImplWin32_WndProcHandler(window, message, key, data))
 		return 1;
 
 	switch (message) {
-		case WM_INPUT:
-			CheckOutsideClick(window, reinterpret_cast<HRAWINPUT>(data));
+		case WM_INPUT: CheckOutsideClick(window, reinterpret_cast<HRAWINPUT>(data));
 			break;
 
-		case WM_ACTIVATEAPP:
-			if (!key && watchingMenuClicks && IsWindowEnabled(window))
+		case WM_ACTIVATEAPP: if (!key && watchingMenuClicks && IsWindowEnabled(window))
 				dismissMenus = true;
 			break;
+
+		case WM_TRAYICON: if (data == WM_LBUTTONUP) {
+				PostMessageW(window, WM_HOTKEY, kToggleMainHotkey, 0);
+			} else if (data == WM_RBUTTONUP) {
+				POINT pt{};
+				GetCursorPos(&pt);
+				HMENU menu = CreatePopupMenu();
+				AppendMenuW(menu, MF_STRING, ID_TRAY_TOGGLE, L"Показать / Скрыть оверлей");
+				AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+				AppendMenuW(menu, MF_STRING, ID_TRAY_EXIT, L"Выход");
+				SetForegroundWindow(window);
+				UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, window, nullptr);
+				DestroyMenu(menu);
+				if (cmd == ID_TRAY_TOGGLE) PostMessageW(window, WM_HOTKEY, kToggleMainHotkey, 0);
+				if (cmd == ID_TRAY_EXIT) PostMessageW(window, WM_CLOSE, 0, 0);
+			}
+			return 0;
 
 		case WM_KEYDOWN: if (key == VK_ESCAPE) {
 				PostMessageW(window, WM_CLOSE, 0, 0);
@@ -111,21 +151,20 @@ static HWND CreateOverlayWindow(HINSTANCE application, HWND owner = nullptr) {
 	windowClass.lpfnWndProc = owner ? HandleWindowMessage : DefWindowProcW;
 	if (owner) windowClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
 	windowClass.hInstance = application;
-	windowClass.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); // Стрелка
+	windowClass.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
 	windowClass.lpszClassName = className;
 
 	RECT desktop{};
-	if (!RegisterClassW(&windowClass) || !SystemParametersInfoW(SPI_GETWORKAREA, 0, &desktop, 0))
+	if ((!RegisterClassW(&windowClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) ||
+		!SystemParametersInfoW(SPI_GETWORKAREA, 0, &desktop, 0))
 		return nullptr;
-
 
 	const int desktopLeft = GetSystemMetrics(SM_XVIRTUALSCREEN);
 	const int desktopTop = GetSystemMetrics(SM_YVIRTUALSCREEN);
-
-	// Общая ширина и высота области, охватывающей все мониторы.
 	const int desktopWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
 	const int desktopHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-	HWND window = CreateWindowExW(
+
+	return CreateWindowExW(
 		WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TOOLWINDOW |
 		(owner ? 0 : WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP),
 		className,
@@ -140,7 +179,6 @@ static HWND CreateOverlayWindow(HINSTANCE application, HWND owner = nullptr) {
 		application,
 		nullptr
 	);
-	return window;
 }
 
 static bool CreateGraphics(HWND window, Graphics& graphics) {
@@ -261,7 +299,6 @@ static void UpdateOverlayRegion(HWND window) {
 
 	DeleteObject(panelRegion);
 
-	// После успешного SetWindowRgn памятью region управляет Windows.
 	if (sameRegion || !SetWindowRgn(window, region, TRUE))
 		DeleteObject(region);
 }
@@ -271,7 +308,19 @@ static void SetOverlayOpacity(HWND visual, const UiState& state) {
 	SetLayeredWindowAttributes(visual, 0, static_cast<BYTE>(opacity * 255.0f + 0.5f), LWA_ALPHA);
 }
 
-// точка входа приложения WinMain
+static void ApplyCaptureProtection(HWND visualWindow, bool hideApp) {
+	static bool initialized = false;
+	static bool lastHideApp = false;
+	if (initialized && hideApp == lastHideApp)
+		return;
+
+	const DWORD affinity = hideApp ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE;
+	if (SetWindowDisplayAffinity(visualWindow, affinity)) {
+		lastHideApp = hideApp;
+		initialized = true;
+	}
+}
+
 int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 	ImGui_ImplWin32_EnableDpiAwareness();
 	CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -311,6 +360,13 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 		return 1;
 	}
 
+	// Сразу обнуляем регион ввода, чтобы до первого кадра клики проходили сквозь фон
+	HRGN emptyRgn = CreateRectRgn(0, 0, 0, 0);
+	if (!SetWindowRgn(inputWindow, emptyRgn, TRUE))
+		DeleteObject(emptyRgn);
+
+	AddTrayIcon(inputWindow);
+
 	ImGui_ImplWin32_Init(inputWindow);
 	ImGui_ImplDX11_Init(graphics.device, graphics.context);
 
@@ -319,9 +375,9 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 	UiState state;
 	LoadSettings(state);
 	bool running = true;
-	constexpr int toggleMainHotkey = 1;
 
-	const bool hotkeyReady = RegisterHotKey(inputWindow, toggleMainHotkey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F8);
+	const bool hotkeyReady = RegisterHotKey(inputWindow, kToggleMainHotkey, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+											VK_F8);
 
 	if (!hotkeyReady) {
 		MessageBoxW(window, L"Не удалось зарегистрировать Ctrl + Alt + F8.",
@@ -332,20 +388,16 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 	bool previousShowMain = state.showMain;
 	float previousOpacity = state.opacity;
 	SetOverlayOpacity(window, state);
-
-	if (state.hideApp)
-		if (!SetWindowDisplayAffinity(window, WDA_EXCLUDEFROMCAPTURE))
-			OutputDebugStringW(L"EchoHint: не удалось исключить оверлей из захвата экрана.\n");
+	ApplyCaptureProtection(window, state.hideApp);
 
 	while (running) {
-		// Забираем события, накопившиеся с предыдущего кадра.
 		MSG message{};
 		while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
 			if (message.message == WM_QUIT) {
 				running = false;
 				break;
 			}
-			if (message.message == WM_HOTKEY && message.wParam == toggleMainHotkey) {
+			if (message.message == WM_HOTKEY && message.wParam == kToggleMainHotkey) {
 				state.showMain = !state.showMain;
 				MarkSettingsChanged();
 				continue;
@@ -357,7 +409,6 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 		if (!running)
 			break;
 
-		// Начинаем кадр и описываем панели.
 		ImGui_ImplDX11_NewFrame();
 		ImGui_ImplWin32_NewFrame();
 		NewFrame();
@@ -370,6 +421,7 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 		OverlayInputRects().clear();
 		DrawOverlayUI(state);
 		UpdateSettings(state);
+		ApplyCaptureProtection(window, state.hideApp);
 
 		if (!hotkeyReady)
 			state.showMain = true;
@@ -380,7 +432,6 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 			previousOpacity = state.opacity;
 		}
 
-		// Очищаем слой цветом прозрачности и рисуем поверх него панели.
 		Render();
 		UpdateOverlayRegion(inputWindow);
 		WatchMenuClicks(inputWindow, !GetCurrentContext()->OpenPopupStack.empty());
@@ -393,7 +444,6 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 		ImGui_ImplDX11_RenderDrawData(GetDrawData());
 		graphics.swapChain->Present(1, 0);
 
-		// Команды ImGui текущего кадра уже использовали текстуры миниатюр.
 		erase_if(state.pendingImages, [](AttachedImage& image) {
 			if (!image.removeAfterRender)
 				return false;
@@ -403,6 +453,7 @@ int WINAPI WinMain(HINSTANCE application, HINSTANCE, LPSTR, int) {
 		});
 	}
 
+	RemoveTrayIcon(inputWindow);
 	WatchMenuClicks(inputWindow, false);
 	FlushSettings(state);
 	for (AttachedImage& img : state.pendingImages) {

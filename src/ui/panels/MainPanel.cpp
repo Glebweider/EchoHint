@@ -4,6 +4,7 @@
 #include "core/AudioSources.h"
 #include "core/Settings.h"
 #include "imgui.h"
+#include "misc/cpp/imgui_stdlib.h"
 #include "ui/MonitorArea.h"
 #include "ui/OverlayUI.h"
 #include "ui/Widgets.h"
@@ -34,7 +35,7 @@ namespace {
 		Dummy({0.0f, 6.0f});
 	}
 
-	void DragHandleIcon(const char* id, float size) {
+	void DragHandleIcon(const char* id, float size, bool& manuallyPositioned) {
 		InvisibleButton(id, {size, size});
 
 		const ImVec2 iconPosition = GetItemRectMin();
@@ -56,6 +57,7 @@ namespace {
 		}
 
 		if (isHeld && IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
+			manuallyPositioned = true;
 			SetWindowPos({
 				mousePosition.x - grabOffset.x,
 				mousePosition.y - grabOffset.y
@@ -466,14 +468,24 @@ namespace {
 	}
 
 	void DrawApiKeySection(UiState& state) {
+		if (state.modelIndex == 0) {
+			TextUnformatted("Локальная модель Ollama");
+			SetNextItemWidth(-FLT_MIN);
+			if (InputTextWithHint("##local_model", "Имя из ollama list", state.localModel, sizeof(state.localModel)))
+				MarkSettingsChanged();
+			RegisterInputItem();
+			return;
+		}
+
+		string& token = state.apiTokens["deepseek"];
 		static bool showKey = false;
-		const bool hasKey = strlen(state.apiKey) >= 8;
+		const bool hasKey = !token.empty();
 
 		const ImVec2 rowPos = GetCursorScreenPos();
 		const float availWidth = GetContentRegionAvail().x;
-		DrawPanelText(rowPos, "API Key нейросети", 12.0f, IM_COL32(203, 213, 225, 255));
+		DrawPanelText(rowPos, "API-ключ DeepSeek", 12.0f, IM_COL32(203, 213, 225, 255));
 
-		const char* statusText = hasKey ? "Активен" : "Не задан";
+		const char* statusText = hasKey ? "Сохранён" : "Не задан";
 		const ImU32 statusColor = hasKey ? IM_COL32(52, 211, 153, 255) : IM_COL32(251, 191, 36, 255);
 		const float statusWidth = GetFont()->CalcTextSizeA(13.0f, FLT_MAX, 0, statusText).x;
 		GetWindowDrawList()->AddText(GetFont(), 13.0f, {rowPos.x + availWidth - statusWidth, rowPos.y}, statusColor,
@@ -491,7 +503,7 @@ namespace {
 		PushStyleColor(ImGuiCol_Border, IM_COL32(45, 48, 57, 255));
 
 		ImGuiInputTextFlags inputFlags = showKey ? ImGuiInputTextFlags_None : ImGuiInputTextFlags_Password;
-		if (InputTextWithHint("##api_key", "AIzaSy... / sk-...", state.apiKey, sizeof(state.apiKey), inputFlags))
+		if (InputTextWithHint("##api_key", "sk-...", &token, inputFlags))
 			MarkSettingsChanged();
 
 		PopStyleColor(2);
@@ -702,10 +714,12 @@ namespace {
 }
 
 void DrawMainPanel(UiState& state) {
+	static bool manuallyPositioned = false;
+
 	const RECT primary = GetPrimaryMonitorArea();
 	RECT area = primary;
 	ImGuiWindow* previous = FindWindowByName("Main");
-	if (previous) {
+	if (manuallyPositioned && previous) {
 		const ImVec2 center = previous->Rect().GetCenter();
 		POINT point = {static_cast<LONG>(center.x), static_cast<LONG>(center.y)};
 		HWND overlay = static_cast<HWND>(GetMainViewport()->PlatformHandleRaw);
@@ -713,8 +727,9 @@ void DrawMainPanel(UiState& state) {
 		area = GetMonitorArea(MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST));
 	}
 
-	SetNextWindowPos({(primary.left + primary.right) * 0.5f, primary.top + 32.f},
-					ImGuiCond_Appearing, {0.5f, 0.f});
+	if (!manuallyPositioned)
+		SetNextWindowPos({(primary.left + primary.right) * 0.5f, primary.top + 32.f},
+			ImGuiCond_Always, {0.5f, 0.f});
 	SetNextWindowSizeConstraints({0, 0}, {static_cast<float>(area.right - area.left), FLT_MAX});
 
 	ImGuiStyle& style = GetStyle();
@@ -731,7 +746,7 @@ void DrawMainPanel(UiState& state) {
 		ImGuiWindowFlags_HorizontalScrollbar);
 	style = oldStyle;
 
-	if (!IsMouseDown(ImGuiMouseButton_Left)) {
+	if (manuallyPositioned && !IsMouseDown(ImGuiMouseButton_Left)) {
 		const ImVec2 pos = GetWindowPos();
 		const float left = static_cast<float>(area.left);
 		const float maxX = max(left, area.right - GetWindowWidth());
@@ -742,7 +757,7 @@ void DrawMainPanel(UiState& state) {
 	if (state.showMain) {
 		const float rowTop = GetCursorPosY();
 
-		DragHandleIcon("##window_drag_handle", 32);
+		DragHandleIcon("##window_drag_handle", 32, manuallyPositioned);
 		SameLine(0, 0);
 		DrawAppDropdown(state.audio);
 
@@ -773,7 +788,7 @@ void DrawMainPanel(UiState& state) {
 		DrawUpdatesMenu(state);
 
 		SameLine(0, 8);
-		const bool hasApiKey = strlen(state.apiKey) >= 8;
+		const bool hasApiKey = state.modelIndex == 0 || !state.apiTokens["deepseek"].empty();
 		const ToolbarMark settingsMark = hasApiKey ? ToolbarMark::BlueDot : ToolbarMark::YellowDot;
 		if (DrawToolbarButton("Настройки", ToolbarIcon::Settings, ToolbarStyle::Normal, settingsMark))
 			OpenPopup("##settings_menu");
@@ -787,7 +802,7 @@ void DrawMainPanel(UiState& state) {
 			MarkSettingsChanged();
 		}
 	} else {
-		DragHandleIcon("##window_drag_handle", 20);
+		DragHandleIcon("##window_drag_handle", 20, manuallyPositioned);
 		SameLine(0, 0);
 
 		DrawCompactAudioSource(state.audio);

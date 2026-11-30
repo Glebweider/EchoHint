@@ -3,10 +3,8 @@
 #include <array>
 
 namespace AppConfig {
-	inline constexpr char kClientVersion[] = "v2.4.1";
-
-	// HTTPS-страница загрузки на сервере проекта. Задаётся перед сборкой.
-	inline constexpr wchar_t kUpdateUrl[] = L"";
+	inline constexpr char kClientVersion[] = "v1.0.0";
+	inline constexpr wchar_t kUpdateUrl[] = L""; // API Update
 
 	struct Release {
 		const char* version;
@@ -21,11 +19,15 @@ namespace AppConfig {
 		"Оптимизация прозрачности WS_EX_LAYERED"
 	};
 
+	inline constexpr wchar_t kOllamaHost[] = L"127.0.0.1";
+	inline constexpr unsigned short kOllamaPort = 11434;
+	inline constexpr wchar_t kDeepSeekHost[] = L"api.deepseek.com";
+
 	inline constexpr std::array<OptionItem, 3> kAiModels = {
 		{
-			{"gemini-2.5-flash", "gemini-2.5-flash", "2.5-flash"},
-			{"gemini-2.5-pro", "gemini-2.5-pro", "2.5-pro"},
-			{"gpt-4o", "gpt-4o", "gpt-4o"}
+			{"ollama", "Ollama (локально)", "Ollama"},
+			{"deepseek-flash", "DeepSeek Flash", "DeepSeek Flash"},
+			{"deepseek-v4-pro", "DeepSeek Pro", "DeepSeek Pro"}
 		}
 	};
 

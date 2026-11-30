@@ -22,3 +22,15 @@ This project uses CMake Presets for configuration. Open the project in Rider and
 - `src/` - Source files
 - `CMakeLists.txt` - CMake configuration
 - `CMakePresets.json` - CMake presets for IDE integration
+
+
+Для stable-канала (тег без дефиса):
+
+Bash
+git tag v2.5.0
+git push origin v2.5.0
+Для beta-канала (тег с -beta — workflow автоматически поставит флаг prerelease: true, и NestJS отдаст его только тем, у кого выбран канал Beta):
+
+Bash
+git tag v2.6.0-beta.1
+git push origin v2.6.0-beta.1

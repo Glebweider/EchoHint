@@ -23,3 +23,4 @@ Makefile
 *.user
 *.suo
 *.sln.docstates
+/cmake-build-release

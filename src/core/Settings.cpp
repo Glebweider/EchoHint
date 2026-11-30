@@ -23,13 +23,11 @@ static bool settingsChanged = false;
 static SettingsClock::time_point saveAfter;
 
 
-// Вызывается в момент изменения любой сохраняемой настройки.
 void MarkSettingsChanged() {
 	settingsChanged = true;
 	saveAfter = SettingsClock::now() + milliseconds(500);
 }
 
-// Вызывается каждый кадр. Пока изменений нет, проверяет только один bool.
 void UpdateSettings(UiState& state) {
 	static auto nextFileCheck = SettingsClock::now();
 	if (SettingsClock::now() >= nextFileCheck) {
@@ -44,13 +42,11 @@ void UpdateSettings(UiState& state) {
 	if (SaveSettings(state)) {
 		settingsChanged = false;
 	} else {
-		// Если файл временно недоступен, повторяем через 5 секунд
 		saveAfter = SettingsClock::now() + seconds(5);
 		OutputDebugStringW(L"EchoHint: не удалось сохранить настройки\n");
 	}
 }
 
-// При обычном закрытии сохраняем сразу, даже если полсекунды ещё не прошло
 void FlushSettings(const UiState& state) {
 	if (!settingsChanged)
 		return;
@@ -62,7 +58,6 @@ void FlushSettings(const UiState& state) {
 	}
 }
 
-// Получаем путь один раз за запуск программы
 static const fs::path& GetSettingsPath() {
 	static const fs::path path = []() -> fs::path {
 		PWSTR localAppData = nullptr;
@@ -173,10 +168,8 @@ void LoadSettings(UiState& state) {
 
 		const string key = line.substr(0, eq);
 		const string val = line.substr(eq + 1);
-
-		if (key == "hideApp")
-			state.hideApp = (val == "1");
-		else if (key == "showMain")
+		
+		if (key == "showMain")
 			state.showMain = (val == "1");
 		else if (key == "showTranscript")
 			state.showTranscript = (val == "1");
@@ -186,17 +179,22 @@ void LoadSettings(UiState& state) {
 			state.opacity = ReadNumber(val, state.opacity, 0.35f, 1.0f);
 		else if (key == "pinnedMode")
 			state.pinnedMode = static_cast<PinnedMode>(ReadNumber(val, static_cast<int>(state.pinnedMode), 0, 1));
-		else if (key == "modelIndex")
-			state.modelIndex = ReadNumber(val, state.modelIndex, 0, static_cast<int>(GetAiModels().size()) - 1);
+		else if (key == "chatModel") {
+			const auto models = GetAiModels();
+			for (size_t i = 0; i < models.size(); ++i) {
+				if (val == models[i].id)
+					state.modelIndex = static_cast<int>(i);
+			}
+		} else if (key == "ollamaModel")
+			strncpy_s(state.localModel, val.c_str(), _TRUNCATE);
 		else if (key == "translationIndex")
 			state.translationIndex = ReadNumber(val, state.translationIndex, 0, static_cast<int>(GetTranslationOptions().size()) - 1);
 		else if (key == "updateChannel")
 			state.updateChannel = ReadNumber(val, state.updateChannel, 0, static_cast<int>(GetUpdateChannels().size()) - 1);
-		else if (key == "apiKey") {
-			const string decrypted = UnprotectString(val);
-			strncpy_s(state.apiKey, decrypted.c_str(), sizeof(state.apiKey) - 1);
-			state.apiKey[sizeof(state.apiKey) - 1] = '\0';
-		}
+		else if (key == "apiKey")
+			state.legacyEncryptedKey = val;
+		else if (key.starts_with("apiToken."))
+			state.apiTokens[key.substr(9)] = UnprotectString(val);
 	}
 }
 
@@ -205,9 +203,12 @@ bool SaveSettings(const UiState& state) {
 	if (path.empty())
 		return false;
 
-	const string protectedKey = ProtectString(state.apiKey);
-	if (state.apiKey[0] && protectedKey.empty())
-		return false;
+	map<string, string> encrypted;
+	for (const auto& [provider, token] : state.apiTokens) {
+		encrypted[provider] = ProtectString(token);
+		if (!token.empty() && encrypted[provider].empty())
+			return false;
+	}
 
 	fs::path temporary = path;
 	temporary += L"." + to_wstring(GetCurrentProcessId()) + L".tmp";
@@ -215,17 +216,23 @@ bool SaveSettings(const UiState& state) {
 	ofstream file(temporary, ios::trunc);
 	if (!file)
 		return false;
-
-	file << "hideApp=" << state.hideApp << '\n';
+	
 	file << "showMain=" << state.showMain << '\n';
 	file << "showTranscript=" << state.showTranscript << '\n';
 	file << "showAnswers=" << state.showAnswers << '\n';
 	file << "opacity=" << state.opacity << '\n';
 	file << "pinnedMode=" << static_cast<int>(state.pinnedMode) << '\n';
-	file << "modelIndex=" << state.modelIndex << '\n';
+	file << "chatModel=" << GetAiModel(state.modelIndex).id << '\n';
 	file << "translationIndex=" << state.translationIndex << '\n';
 	file << "updateChannel=" << state.updateChannel << '\n';
-	file << "apiKey=" << protectedKey << '\n';
+	file << "ollamaModel=" << state.localModel << '\n';
+	
+	if (!state.legacyEncryptedKey.empty())
+		file << "apiKey=" << state.legacyEncryptedKey << '\n';
+	for (const auto& [provider, cipher] : encrypted) {
+		file << "apiToken." << provider << '=' << cipher << '\n';
+	}
+	
 	WritePrompts(file, state.prompts);
 	file.close();
 

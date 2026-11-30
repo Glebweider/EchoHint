@@ -34,7 +34,7 @@ namespace {
 		const ImVec2 badge(pos.x + Width(title, boldFont, 17) + 8, pos.y);
 		const float badgeWidth = Width(channel.badge, monoFont, 14) + 12;
 		GetWindowDrawList()->AddRectFilled(badge, {badge.x + badgeWidth, badge.y + 20},
-			beta ? IM_COL32(62, 48, 27, 255) : IM_COL32(22, 44, 58, 255), 5);
+											beta ? IM_COL32(62, 48, 27, 255) : IM_COL32(22, 44, 58, 255), 5);
 		Label(badge, 20, channel.badge, monoFont, 14,
 			beta ? IM_COL32(250, 203, 112, 255) : kSky, badgeWidth);
 
@@ -87,26 +87,30 @@ namespace {
 		SetCursorScreenPos({pos.x + kCardPadding, y + 3});
 		const bool clicked = InvisibleButton("##install", {inner, 28});
 		RegisterInputItem();
+		
 		const ImVec2 button = GetItemRectMin();
 		draw->AddRectFilled(button, GetItemRectMax(),
-			IsItemHovered() ? IM_COL32(106, 203, 240, 255) : IM_COL32(66, 173, 218, 255), 8);
+							IsItemHovered() ? IM_COL32(106, 203, 240, 255) : IM_COL32(66, 173, 218, 255), 8);
+		
 		const string action = string("Страница загрузки ") + release.version;
 		Label(button, 28, action.c_str(), boldFont, 16, IM_COL32(13, 26, 36, 255), inner);
 
-		const bool configured = wstring_view(kUpdateUrl).starts_with(L"https://") && wstring_view(kUpdateUrl).size() > 8;
+		const bool configured = wstring_view(kUpdateUrl).starts_with(L"https://");
 		const ImGuiID noticeId = GetID("##package_unavailable");
 		auto* storage = GetStateStorage();
+		
 		if (IsWindowAppearing())
 			storage->SetBool(noticeId, false);
 		if (clicked) {
-			const bool opened = configured && reinterpret_cast<INT_PTR>(
-				ShellExecuteW(nullptr, L"open", kUpdateUrl, nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+			const bool opened = configured;
 			storage->SetBool(noticeId, !opened);
 		}
 
 		float bottom = GetItemRectMax().y + kCardPadding;
 		if (storage->GetBool(noticeId)) {
-			const char* notice = configured ? "Не удалось открыть страницу загрузки." : "Источник пакетов обновления ещё не настроен.";
+			const char* notice = configured
+									? "Не удалось открыть страницу загрузки."
+									: "Источник пакетов обновления ещё не настроен.";
 			draw->AddText(regularFont, 15, {pos.x + kCardPadding, bottom}, muted, notice, nullptr, inner);
 			bottom += regularFont->CalcTextSizeA(15, FLT_MAX, inner, notice).y + 8;
 		}
@@ -128,6 +132,9 @@ namespace {
 }
 
 void DrawUpdatesMenu(UiState& state) {
+	if (!state.hasUpdate && !IsPopupOpen("popoverUpdates"))
+		return;
+
 	const string caption = string("Обновить ") + SelectedRelease(state).version;
 	if (DrawToolbarButton(caption.c_str(), ToolbarIcon::Download, ToolbarStyle::Update, ToolbarMark::BlueDot))
 		OpenPopup("popoverUpdates");

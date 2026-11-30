@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <map>
 
 enum class PinnedMode {
 	ViewOnly,
@@ -22,6 +23,7 @@ struct AttachedImage {
 
 struct UiState {
 	bool hideApp = false;
+	bool hasUpdate = false;
 	bool showMain = true;
 	bool showTranscript = true;
 	bool showAnswers = true;
@@ -30,7 +32,9 @@ struct UiState {
 	float opacity = 0.9f;
 	PinnedMode pinnedMode = PinnedMode::ViewOnly;
 
-	char apiKey[256]{};
+	std::map<std::string, std::string> apiTokens;
+	std::string legacyEncryptedKey;
+	char localModel[128] = "qwen2.5:3b";
 	int modelIndex = 0;
 	int translationIndex = 0;
 	int updateChannel = 0;
