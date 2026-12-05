@@ -1,95 +1,82 @@
-﻿#include "ScreenCapture.h"
+#include "ui/panels/ScreenCapture.h"
+#include "core/Log.h"
 #include <wincodec.h>
+#include <wrl/client.h>
+#include <algorithm>
 #include <cstdio>
 #include <vector>
 
-
 namespace {
+	using std::vector, std::min, std::max, std::filesystem::path;
+	using Microsoft::WRL::ComPtr;
+
 	ID3D11Device* gCaptureDevice = nullptr;
 
-	bool EncodeHBitmapToPng(HBITMAP bitmap, int width, int height, std::vector<uint8_t>& outPng) {
-		IWICImagingFactory* factory = nullptr;
-		HRESULT hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
-		if (FAILED(hr))
+	// Кодирует Windows HBITMAP в массив байтов PNG через WIC (Windows Imaging Component).
+	bool EncodeHBitmapToPng(HBITMAP bitmap, int width, int height, vector<uint8_t>& outPng) {
+		ComPtr<IWICImagingFactory> factory;
+		if (FAILED(
+			CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.GetAddressOf()
+			))))
 			return false;
 
-		IStream* stream = nullptr;
-		IWICBitmap* wicBitmap = nullptr;
-		IWICBitmapEncoder* encoder = nullptr;
-		IWICBitmapFrameEncode* frame = nullptr;
+		ComPtr<IStream> stream;
+		ComPtr<IWICBitmap> wicBitmap;
+		ComPtr<IWICBitmapEncoder> encoder;
+		ComPtr<IWICBitmapFrameEncode> frame;
+
+		if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, stream.GetAddressOf())) ||
+			FAILED(factory->CreateBitmapFromHBITMAP(bitmap, nullptr, WICBitmapIgnoreAlpha, wicBitmap.GetAddressOf())) ||
+			FAILED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, encoder.GetAddressOf())) ||
+			FAILED(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache)) ||
+			FAILED(encoder->CreateNewFrame(frame.GetAddressOf(), nullptr)) ||
+			FAILED(frame->Initialize(nullptr)) ||
+			FAILED(frame->SetSize(static_cast<UINT>(width), static_cast<UINT>(height))))
+			return false;
+
+		WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
+		if (FAILED(frame->SetPixelFormat(&format)) ||
+			FAILED(frame->WriteSource(wicBitmap.Get(), nullptr)) ||
+			FAILED(frame->Commit()) ||
+			FAILED(encoder->Commit()))
+			return false;
+
+		HGLOBAL hMem = nullptr;
+		if (FAILED(GetHGlobalFromStream(stream.Get(), &hMem)) || !hMem)
+			return false;
+
+		const SIZE_T size = GlobalSize(hMem);
+		const void* data = GlobalLock(hMem);
 		bool ok = false;
+		if (data && size > 0) {
+			outPng.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
+			ok = true;
+		}
 
-		do {
-			if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)))
-				break;
-
-			if (FAILED(factory->CreateBitmapFromHBITMAP(bitmap, nullptr, WICBitmapIgnoreAlpha, &wicBitmap)))
-				break;
-
-			if (FAILED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)))
-				break;
-
-			if (FAILED(encoder->Initialize(stream, WICBitmapEncoderNoCache)))
-				break;
-
-			if (FAILED(encoder->CreateNewFrame(&frame, nullptr)))
-				break;
-
-			if (FAILED(frame->Initialize(nullptr)))
-				break;
-
-			if (FAILED(frame->SetSize(static_cast<UINT>(width), static_cast<UINT>(height))))
-				break;
-
-			WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
-			if (FAILED(frame->SetPixelFormat(&format)))
-				break;
-
-			if (FAILED(frame->WriteSource(wicBitmap, nullptr)))
-				break;
-
-			if (FAILED(frame->Commit()) || FAILED(encoder->Commit()))
-				break;
-
-			HGLOBAL hMem = nullptr;
-			if (FAILED(GetHGlobalFromStream(stream, &hMem)) || !hMem)
-				break;
-
-			const SIZE_T size = GlobalSize(hMem);
-			const void* data = GlobalLock(hMem);
-			if (data && size > 0) {
-				outPng.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
-				ok = true;
-			}
-			if (data)
-				GlobalUnlock(hMem);
-		} while (false);
-
-		if (frame) frame->Release();
-		if (encoder) encoder->Release();
-		if (wicBitmap) wicBitmap->Release();
-		if (stream) stream->Release();
-		factory->Release();
+		if (data)
+			GlobalUnlock(hMem);
 
 		return ok;
 	}
 
-	ID3D11ShaderResourceView* CreateTextureFromBitmap(ID3D11Device* device, HDC hdc, HBITMAP bitmap, int width, int height) {
+	ID3D11ShaderResourceView* CreateTextureFromBitmap(ID3D11Device* device, HDC hdc, HBITMAP bitmap, int width,
+													int height) {
 		if (!device)
 			return nullptr;
 
 		BITMAPINFO bmi{};
 		bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
 		bmi.bmiHeader.biWidth = width;
-		bmi.bmiHeader.biHeight = -height;
+		bmi.bmiHeader.biHeight = -height; // Отрицательная высота = порядок строк сверху вниз.
 		bmi.bmiHeader.biPlanes = 1;
 		bmi.bmiHeader.biBitCount = 32;
 		bmi.bmiHeader.biCompression = BI_RGB;
 
-		std::vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
+		vector<uint8_t> pixels(static_cast<size_t>(width) * height * 4);
 		if (!GetDIBits(hdc, bitmap, 0, static_cast<UINT>(height), pixels.data(), &bmi, DIB_RGB_COLORS))
 			return nullptr;
 
+		// Выставляем альфа-канал в 255, чтобы картинка в ImGui была полностью непрозрачной.
 		for (size_t i = 3; i < pixels.size(); i += 4) {
 			pixels[i] = 255;
 		}
@@ -105,14 +92,13 @@ namespace {
 		desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 
 		D3D11_SUBRESOURCE_DATA subData{pixels.data(), static_cast<UINT>(width * 4), 0};
-		ID3D11Texture2D* tex = nullptr;
-		if (FAILED(device->CreateTexture2D(&desc, &subData, &tex)))
+		ComPtr<ID3D11Texture2D> tex;
+		ComPtr<ID3D11ShaderResourceView> srv;
+		if (FAILED(device->CreateTexture2D(&desc, &subData, tex.GetAddressOf())) || FAILED(
+			device->CreateShaderResourceView(tex.Get(), nullptr, srv.GetAddressOf())))
 			return nullptr;
 
-		ID3D11ShaderResourceView* srv = nullptr;
-		device->CreateShaderResourceView(tex, nullptr, &srv);
-		tex->Release();
-		return srv;
+		return srv.Detach();
 	}
 }
 
@@ -141,75 +127,75 @@ bool CaptureScreenRegionToPng(RECT virtualRect, AttachedImage& outImage) {
 	HBITMAP bitmap = CreateCompatibleBitmap(screenDc, width, height);
 	HGDIOBJ oldObj = SelectObject(memDc, bitmap);
 
-	const bool blitted = BitBlt(memDc, 0, 0, width, height, screenDc, virtualRect.left, virtualRect.top,
+	const bool copied = BitBlt(memDc, 0, 0, width, height, screenDc, virtualRect.left, virtualRect.top,
 								SRCCOPY | CAPTUREBLT) != FALSE;
 
 	bool encoded = false;
-	if (blitted) {
+	if (copied) {
 		outImage.width = width;
 		outImage.height = height;
-		
+
 		char nameBuf[64]{};
 		snprintf(nameBuf, sizeof(nameBuf), "screen_%dx%d.png", width, height);
-		
 		outImage.name = nameBuf;
+
 		encoded = EncodeHBitmapToPng(bitmap, width, height, outImage.pngBytes);
-		
 		if (encoded)
 			outImage.texture = CreateTextureFromBitmap(gCaptureDevice, screenDc, bitmap, width, height);
 	}
 
 	SelectObject(memDc, oldObj);
 	DeleteDC(memDc);
-	
 	ReleaseDC(nullptr, screenDc);
 	DeleteObject(bitmap);
-	
 	return encoded;
 }
-#include <wrl/client.h>
-#include <algorithm>
 
-ID3D11ShaderResourceView* LoadFilePreview(const std::filesystem::path& path, int& width, int& height) {
-	using Microsoft::WRL::ComPtr;
-
+ID3D11ShaderResourceView* LoadFilePreview(const path& path, int& width, int& height) {
 	if (!gCaptureDevice)
 		return nullptr;
 
 	ComPtr<IWICImagingFactory> factory;
 	ComPtr<IWICBitmapDecoder> decoder;
 	ComPtr<IWICBitmapFrameDecode> frame;
-	if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-			IID_PPV_ARGS(factory.GetAddressOf()))) ||
-		FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
-			WICDecodeMetadataCacheOnDemand, decoder.GetAddressOf())) ||
+	if (FAILED(
+			CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.GetAddressOf()
+			))) ||
+		FAILED(
+			factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
+				decoder.GetAddressOf())) ||
 		FAILED(decoder->GetFrame(0, frame.GetAddressOf())))
 		return nullptr;
 
-	UINT sourceWidth, sourceHeight;
+	UINT sourceWidth = 0;
+	UINT sourceHeight = 0;
 	if (FAILED(frame->GetSize(&sourceWidth, &sourceHeight)) || !sourceWidth || !sourceHeight)
 		return nullptr;
 
-	const double scale = std::min(1.0, 480.0 / std::max(sourceWidth, sourceHeight));
-	width = std::max(1, static_cast<int>(sourceWidth * scale));
-	height = std::max(1, static_cast<int>(sourceHeight * scale));
+	const double scale = min(1.0, 480.0 / max(sourceWidth, sourceHeight));
+	width = max(1, static_cast<int>(sourceWidth * scale));
+	height = max(1, static_cast<int>(sourceHeight * scale));
 
 	ComPtr<IWICBitmapScaler> scaler;
 	ComPtr<IWICFormatConverter> converter;
 	if (FAILED(factory->CreateBitmapScaler(scaler.GetAddressOf())) ||
-		FAILED(scaler->Initialize(frame.Get(), width, height, WICBitmapInterpolationModeFant)) ||
+		FAILED(
+			scaler->Initialize(frame.Get(), static_cast<UINT>(width), static_cast<UINT>(height),
+				WICBitmapInterpolationModeFant)) ||
 		FAILED(factory->CreateFormatConverter(converter.GetAddressOf())) ||
-		FAILED(converter->Initialize(scaler.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone,
-			nullptr, 0, WICBitmapPaletteTypeCustom)))
+		FAILED(
+			converter->Initialize(scaler.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0,
+				WICBitmapPaletteTypeCustom)))
 		return nullptr;
 
-	std::vector<BYTE> pixels(width * height * 4);
-	if (FAILED(converter->CopyPixels(nullptr, width * 4, static_cast<UINT>(pixels.size()), pixels.data())))
+	vector<BYTE> pixels(static_cast<size_t>(width) * height * 4);
+	if (FAILED(
+		converter->CopyPixels(nullptr, static_cast<UINT>(width * 4), static_cast<UINT>(pixels.size()), pixels.data())))
 		return nullptr;
 
 	D3D11_TEXTURE2D_DESC desc{};
-	desc.Width = width;
-	desc.Height = height;
+	desc.Width = static_cast<UINT>(width);
+	desc.Height = static_cast<UINT>(height);
 	desc.MipLevels = desc.ArraySize = desc.SampleDesc.Count = 1;
 	desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
 	desc.Usage = D3D11_USAGE_IMMUTABLE;
@@ -218,8 +204,8 @@ ID3D11ShaderResourceView* LoadFilePreview(const std::filesystem::path& path, int
 	D3D11_SUBRESOURCE_DATA data{pixels.data(), static_cast<UINT>(width * 4), 0};
 	ComPtr<ID3D11Texture2D> texture;
 	ComPtr<ID3D11ShaderResourceView> view;
-	if (FAILED(gCaptureDevice->CreateTexture2D(&desc, &data, texture.GetAddressOf())) ||
-		FAILED(gCaptureDevice->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf())))
+	if (FAILED(gCaptureDevice->CreateTexture2D(&desc, &data, texture.GetAddressOf())) || FAILED(
+		gCaptureDevice->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf())))
 		return nullptr;
 
 	return view.Detach();

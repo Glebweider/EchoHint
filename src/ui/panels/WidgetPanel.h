@@ -8,6 +8,7 @@
 namespace WidgetPanel {
 	inline ImFont* regularFont = nullptr;
 	inline ImFont* monoFont = nullptr;
+	inline ImFont* actionIconFont = nullptr;
 	inline ImFont* boldFont = nullptr;
 
 	inline constexpr ImU32 light = IM_COL32(241, 245, 249, 255);
@@ -26,7 +27,7 @@ namespace WidgetPanel {
 				float centeredWidth = 0.0f);
 	void Badge(ImVec2 pos, const char* value);
 	bool HeaderButton(const char* label, ImVec2 pos, float width, float size);
-	
+
 	bool Header(const char* title, const char* badge, bool& open, bool transcript);
 
 	bool BeginBody(const char* id, float height);

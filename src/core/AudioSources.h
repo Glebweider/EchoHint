@@ -1,9 +1,11 @@
-﻿#pragma once
+#pragma once
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
-#include <optional>
 
+
+using std::string, std::wstring, std::optional, std::vector;
 
 enum class AudioSourceType {
 	Application,
@@ -11,15 +13,18 @@ enum class AudioSourceType {
 };
 
 struct AudioSource {
-	AudioSourceType type;
-	std::string name; // Название для меню ImGui
-	std::uint32_t processId = 0; // PID приложения
-	std::wstring deviceId; // ID устройства вывода
+	AudioSourceType type = AudioSourceType::Application;
+	string name; // Название для отображения в меню ImGui (UTF-8)
+	uint32_t processId = 0; // PID процесса (для типа Application)
+	wstring deviceId; // Системный ID устройства вывода (для типа OutputDevice)
 };
 
 struct AudioState {
-	std::optional<AudioSource> selectedSource;
+	optional<AudioSource> selectedSource;
 };
 
-std::vector<AudioSource> GetRunningApplications();
-std::vector<AudioSource> GetOutputDevices();
+// Возвращает список запущенных приложений, у которых сейчас есть аудиосессия в Windows (WASAPI).
+vector<AudioSource> GetRunningApplications();
+
+// Возвращает список активных устройств вывода звука (наушники, динамики).
+vector<AudioSource> GetOutputDevices();

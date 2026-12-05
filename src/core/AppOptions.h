@@ -1,5 +1,7 @@
-﻿#pragma once
+#pragma once
 #include <span>
+
+using std::span;
 
 struct OptionItem {
 	const char* id;
@@ -7,10 +9,11 @@ struct OptionItem {
 	const char* badge;
 };
 
-std::span<const OptionItem> GetAiModels();
-std::span<const OptionItem> GetTranslationOptions();
-std::span<const OptionItem> GetUpdateChannels();
+span<const OptionItem> GetAiModels();
+span<const OptionItem> GetTranslationOptions();
+span<const OptionItem> GetUpdateChannels();
 
 const OptionItem& GetAiModel(int index);
+const char* GetAiProvider(int index);
 const OptionItem& GetTranslationOption(int index);
 const OptionItem& GetUpdateChannel(int index);

@@ -1,21 +1,18 @@
-﻿#pragma once
+#pragma once
 
 #include <windows.h>
 #include "imgui.h"
 
-// Рабочая область монитора в координатах оверлея.
+// Возвращает рабочую область монитора (без панели задач) в координатах окна оверлея.
 inline RECT GetMonitorArea(HMONITOR monitor) {
-
 	MONITORINFO info{};
 	info.cbSize = sizeof(info);
 	GetMonitorInfoW(monitor, &info);
 
-	// rcWork учитывает место, занятое панелью задач
 	POINT topLeft = {info.rcWork.left, info.rcWork.top};
 	POINT bottomRight = {info.rcWork.right, info.rcWork.bottom};
 
-	// Если слева есть ещё один монитор, начало оверлея и начало
-	// основного монитора находятся в разных точках
+	// Если слева есть второй монитор, экранные координаты и координаты оверлея не совпадают.
 	HWND overlay = static_cast<HWND>(ImGui::GetMainViewport()->PlatformHandleRaw);
 	ScreenToClient(overlay, &topLeft);
 	ScreenToClient(overlay, &bottomRight);

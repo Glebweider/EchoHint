@@ -1,17 +1,24 @@
 #pragma once
+
+#include "core/ChatHistory.h"
+#include <filesystem>
+#include <stop_token>
 #include <string>
 #include <vector>
-#include <filesystem>
 
+using std::string, std::vector, std::filesystem::path, std::stop_token;
 
 struct ChatRequest {
+	bool gemini = false;
 	bool local = true;
-	std::string model;
-	std::string token;
-	std::string instruction;
-	std::string question;
-	std::vector<std::filesystem::path> files;
-	std::vector<std::vector<unsigned char>> images;
+	string model;
+	string token;
+	string instruction;
+	string question;
+	vector<ChatHistoryTurn> history; // Компактный контекст последних сообщений (без старых картинок)
+	vector<path> files;
+	vector<vector<unsigned char>> images;
 };
 
-std::string RequestChatAnswer(ChatRequest request);
+// Отправляет запрос в локальную Ollama или облачный API (Gemini / DeepSeek) и возвращает текст ответа.
+string RequestChatAnswer(ChatRequest request, stop_token stop);

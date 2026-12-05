@@ -1,3 +1,4 @@
+#include "core/Log.h"
 #include "UpdatesPopover.h"
 #include "ToolbarPopover.h"
 #include "WidgetPanel.h"
@@ -125,6 +126,9 @@ namespace {
 	}
 
 	void DrawUpdatesContent(UiState& state) {
+	if (IsWindowAppearing())
+		LogInfo("UpdateUI", "Окно открыто");
+		
 		DrawHeader(GetUpdateChannel(state.updateChannel));
 		DrawCurrentBuild();
 		DrawReleaseCard(SelectedRelease(state));

@@ -1,43 +1,50 @@
 #include "ui/OverlayUI.h"
-#include "imgui.h"
-#include "Widgets.h"
-#include "panels/ScreenCapture.h"
-#include "ui/UiState.h"
+#include "core/Log.h"
+#include "ui/Widgets.h"
 #include "ui/panels/AnswersPanel.h"
 #include "ui/panels/MainPanel.h"
+#include "ui/panels/ScreenCapture.h"
 #include "ui/panels/TranscriptPanel.h"
+#include "core/Transcriber.h"
+
+#include "imgui.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <utility>
-
-
-using namespace ImGui;
-
+#include <windows.h>
 
 namespace {
+	using namespace ImGui;
+	using std::min, std::max, std::move;
+
+	// Полноэкранный режим выделения области (как "Ножницы" в Windows).
 	void DrawRegionCaptureOverlay(UiState& state) {
 		static bool dragging = false;
 		static ImVec2 startPos{};
+		static POINT startScreenPos{};
 
 		const ImGuiViewport* viewport = GetMainViewport();
 		SetNextWindowPos(viewport->Pos);
 		SetNextWindowSize(viewport->Size);
 
-		constexpr ImGuiWindowFlags flags =
+		constexpr ImGuiWindowFlags kFlags =
 			ImGuiWindowFlags_NoDecoration |
 			ImGuiWindowFlags_NoMove |
 			ImGuiWindowFlags_NoSavedSettings |
 			ImGuiWindowFlags_NoBackground;
 
-		if (!Begin("##region_capture", nullptr, flags)) {
+		if (!Begin("##region_capture", nullptr, kFlags)) {
 			End();
 			return;
 		}
 
-		// Весь экран перехватывает мышь на время выделения
+		// На время выделения весь экран перехватывает мышь.
 		OverlayInputRects().push_back({
-			viewport->Pos, {viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y}
+			viewport->Pos,
+			{viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y}
 		});
+
 		SetMouseCursor(ImGuiMouseCursor_None);
 		SetCursor(LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_CROSS)));
 
@@ -52,62 +59,66 @@ namespace {
 		if (!dragging && IsMouseClicked(ImGuiMouseButton_Left)) {
 			dragging = true;
 			startPos = mouse;
+			GetCursorPos(&startScreenPos);
 		}
 
 		ImDrawList* draw = GetWindowDrawList();
-		const ImU32 dimColor = IM_COL32(0, 0, 0, 105);
+		constexpr ImU32 kDimColor = IM_COL32(0, 0, 0, 105);
+		const ImVec2 vpMax = {viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y};
 
 		if (!dragging) {
-			draw->AddRectFilled(viewport->Pos, {viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y},
-								dimColor);
+			draw->AddRectFilled(viewport->Pos, vpMax, kDimColor);
 		} else {
-			const float minX = std::min(startPos.x, mouse.x);
-			const float minY = std::min(startPos.y, mouse.y);
-			const float maxX = std::max(startPos.x, mouse.x);
-			const float maxY = std::max(startPos.y, mouse.y);
+			const float minX = min(startPos.x, mouse.x);
+			const float minY = min(startPos.y, mouse.y);
+			const float maxX = max(startPos.x, mouse.x);
+			const float maxY = max(startPos.y, mouse.y);
 
-			// Затемнение вокруг выделенной области (4 прямоугольника)
-			const ImVec2 vpMax = {viewport->Pos.x + viewport->Size.x, viewport->Pos.y + viewport->Size.y};
-			draw->AddRectFilled(viewport->Pos, {vpMax.x, minY}, dimColor);
-			draw->AddRectFilled({viewport->Pos.x, maxY}, vpMax, dimColor);
-			draw->AddRectFilled({viewport->Pos.x, minY}, {minX, maxY}, dimColor);
-			draw->AddRectFilled({maxX, minY}, {vpMax.x, maxY}, dimColor);
+			// Затемняем экран вокруг рамки 4 прямоугольниками.
+			draw->AddRectFilled(viewport->Pos, {vpMax.x, minY}, kDimColor);
+			draw->AddRectFilled({viewport->Pos.x, maxY}, vpMax, kDimColor);
+			draw->AddRectFilled({viewport->Pos.x, minY}, {minX, maxY}, kDimColor);
+			draw->AddRectFilled({maxX, minY}, {vpMax.x, maxY}, kDimColor);
 
-			// Рамка выделения
 			const ImDrawListFlags oldFlags = draw->Flags;
 			draw->Flags |= ImDrawListFlags_AntiAliasedLines;
 			draw->AddRect({minX, minY}, {maxX, maxY}, IM_COL32(52, 211, 153, 255), 4.0f, 0, 1.5f);
 			draw->Flags = oldFlags;
 
-			// Плашка с размером в пикселях рядом с рамкой
+			// Плашка с размерами области в пикселях.
 			const int w = static_cast<int>(round(maxX - minX));
 			const int h = static_cast<int>(round(maxY - minY));
 			if (w >= 8 && h >= 8) {
 				char sizeLabel[32]{};
 				snprintf(sizeLabel, sizeof(sizeLabel), "%d × %d", w, h);
 				const ImVec2 textSize = GetFont()->CalcTextSizeA(14.0f, FLT_MAX, 0.0f, sizeLabel);
-				const ImVec2 badgePos = {minX, std::max(viewport->Pos.y + 8.0f, minY - textSize.y - 10.0f)};
+				const ImVec2 badgePos = {minX, max(viewport->Pos.y + 8.0f, minY - textSize.y - 10.0f)};
 				draw->AddRectFilled(badgePos, {badgePos.x + textSize.x + 14.0f, badgePos.y + textSize.y + 6.0f},
 									IM_COL32(18, 20, 28, 240), 6.0f);
-				draw->AddText(GetFont(), 14.0f, {badgePos.x + 7.0f, badgePos.y + 3.0f}, IM_COL32(52, 211, 153, 255),
-							sizeLabel);
+				draw->AddText(GetFont(), 14.0f, {badgePos.x + 7.0f, badgePos.y + 3.0f},
+							IM_COL32(52, 211, 153, 255), sizeLabel);
 			}
 
-			// Отпустили ЛКМ -> делаем снимок и прикрепляем в панель ИИ
+			// При отпускании ЛКМ берём прямые экранные координаты через GetCursorPos —
+			// они всегда совпадают с координатами виртуального экрана для BitBlt(GetDC(nullptr), ...).
 			if (IsMouseReleased(ImGuiMouseButton_Left)) {
 				dragging = false;
 				state.capturingRegion = false;
 
+				POINT endScreenPos{};
+				GetCursorPos(&endScreenPos);
+
 				RECT captureRect{
-					static_cast<LONG>(round(minX)),
-					static_cast<LONG>(round(minY)),
-					static_cast<LONG>(round(maxX)),
-					static_cast<LONG>(round(maxY))
+					min(startScreenPos.x, endScreenPos.x),
+					min(startScreenPos.y, endScreenPos.y),
+					max(startScreenPos.x, endScreenPos.x),
+					max(startScreenPos.y, endScreenPos.y)
 				};
 
 				AttachedImage shot;
 				if (CaptureScreenRegionToPng(captureRect, shot)) {
-					state.pendingImages.push_back(std::move(shot));
+					LogInfo("Overlay", "Захват готов");
+					state.pendingImages.push_back(move(shot));
 					state.showAnswers = true;
 				}
 			}
@@ -141,11 +152,14 @@ void SetupOverlayStyle() {
 	style.Colors[ImGuiCol_TitleBg] = ColorConvertU32ToFloat4(IM_COL32(28, 31, 38, 255));
 	style.Colors[ImGuiCol_TitleBgActive] = ColorConvertU32ToFloat4(IM_COL32(38, 41, 48, 255));
 
-	style.AntiAliasedFill = false;
-	style.AntiAliasedLines = false;
+	style.AntiAliasedFill = true;
+	style.AntiAliasedLines = true;
 }
 
 void DrawOverlayUI(UiState& state) {
+	Transcriber::SetLanguageMode(state.translationIndex);
+	UpdateChatRequests(state);
+
 	if (state.capturingRegion) {
 		DrawRegionCaptureOverlay(state);
 		return;
@@ -153,10 +167,10 @@ void DrawOverlayUI(UiState& state) {
 
 	if (state.showTranscript)
 		DrawTranscriptPanel(state);
-
 	if (state.showAnswers)
 		DrawAnswersPanel(state);
 
+	// Если оверлей свёрнут в режим ViewOnly, очищаем кликабельные зоны виджетов — остаётся кликабельной только шапка MainPanel.
 	if (!state.showMain && state.pinnedMode == PinnedMode::ViewOnly)
 		OverlayInputRects().clear();
 

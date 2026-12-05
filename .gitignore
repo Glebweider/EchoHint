@@ -24,3 +24,5 @@ Makefile
 *.suo
 *.sln.docstates
 /cmake-build-release
+/external/whisper.cpp
+/models

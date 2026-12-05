@@ -1,4 +1,4 @@
-﻿#include "WidgetPanel.h"
+#include "WidgetPanel.h"
 #include "ui/Widgets.h"
 #include "imgui_internal.h"
 #include <cfloat>
@@ -7,6 +7,8 @@ using namespace ImGui;
 
 
 namespace WidgetPanel {
+	using std::filesystem::path, std::filesystem::exists;
+
 	namespace {
 		constexpr ImU32 kPanelBg = IM_COL32(18, 20, 28, 255);
 		constexpr ImU32 kPanelBorder = IM_COL32(255, 255, 255, 20);
@@ -24,23 +26,47 @@ namespace WidgetPanel {
 		constexpr float kHeaderItemHeight = 20.0f;
 		constexpr float kHeaderItemOffsetY = 8.0f;
 		constexpr float kBodyPadding = 14.0f;
-		constexpr float kResizeHandleSize = 16.0f;
 
-		void DrawResizeHandle(ImGuiWindow* window) {
+		void DrawResizeHandle(ImGuiWindow* window, bool left) {
 			if (window->SkipItems || (window->Flags & ImGuiWindowFlags_NoResize))
 				return;
 
-			const ImVec2 maxPos = window->Rect().Max;
-			const ImRect handle({maxPos.x - kResizeHandleSize, maxPos.y - kResizeHandleSize}, maxPos);
+			const ImRect bounds = window->Rect();
+			const float cornerX = left ? bounds.Min.x : bounds.Max.x;
+			const float direction = left ? 1.0f : -1.0f;
+			// Match the inner square used by Dear ImGui's native corner grip.
+			const float grip = ImTrunc(ImMax(GetFontSize() * 1.35f,
+											window->WindowRounding + 1.0f + GetFontSize() * 0.2f));
+			const float side = ImTrunc(grip * 0.75f);
+			const float x = left ? cornerX : cornerX - side;
+			const ImRect handle({x, bounds.Max.y - side}, {x + side, bounds.Max.y});
 			OverlayInputRects().push_back(handle);
 
-			const ImU32 color = handle.Contains(GetMousePos()) ? muted : kResizeGripIdle;
-			GetWindowDrawList()->AddTriangleFilled(
-				{maxPos.x - 5.0f, maxPos.y - 13.0f},
-				{maxPos.x - 5.0f, maxPos.y - 5.0f},
-				{maxPos.x - 13.0f, maxPos.y - 5.0f},
-				color
-			);
+			ImDrawList* draw = GetWindowDrawList();
+			const auto flags = draw->Flags;
+			draw->Flags |= ImDrawListFlags_AntiAliasedFill;
+
+			const float radius = ImMin(window->WindowRounding, side);
+			constexpr float kGripScale = 1.0f / 1.5f;
+
+			// Масштабируем относительно середины внешней дуги скруглённой панели.
+			const float inset = radius * (1.0f - 0.70710678f) * (1.0f - kGripScale);
+			const ImVec2 origin(cornerX + direction * inset, bounds.Max.y - inset);
+
+			const float visualRadius = radius * kGripScale;
+			const float visualSide = side * kGripScale;
+
+			const ImVec2 center(origin.x + direction * visualRadius, origin.y - visualRadius);
+			const ImVec2 edge(origin.x, origin.y - visualSide);
+			const ImVec2 bottom(origin.x + direction * visualSide, origin.y);
+
+			draw->PushClipRect(bounds.Min, bounds.Max, false);
+			draw->PathLineTo(left ? bottom : edge);
+			draw->PathArcTo(center, visualRadius, left ? IM_PI * 0.5f : 0.0f, left ? IM_PI : IM_PI * 0.5f);
+			draw->PathLineTo(left ? edge : bottom);
+			draw->PathFillConvex(handle.Contains(GetMousePos()) ? muted : kResizeGripIdle);
+			draw->PopClipRect();
+			draw->Flags = flags;
 		}
 
 		void HandleHeaderDrag(ImGuiWindow* window, ImVec2 pos, float dragWidth) {
@@ -58,11 +84,24 @@ namespace WidgetPanel {
 		}
 	}
 
-	void LoadFonts(const std::filesystem::path& directory) {
+	void LoadFonts(const path& directory) {
 		ImFontAtlas* atlas = GetIO().Fonts;
 		boldFont = atlas->Fonts[0];
 		regularFont = atlas->AddFontFromFileTTF((directory / "segoeui.ttf").string().c_str(), 12.0f);
 		monoFont = atlas->AddFontFromFileTTF((directory / "consola.ttf").string().c_str(), 11.0f);
+
+		const auto emojiPath = directory / "seguiemj.ttf";
+		if (exists(emojiPath)) {
+			for (ImFont* font : {regularFont, boldFont, monoFont}) {
+				ImFontConfig fallback;
+				fallback.ExtraSizeScale = 0.80f;
+				fallback.MergeMode = true;
+				fallback.DstFont = font;
+				atlas->AddFontFromFileTTF(emojiPath.string().c_str(), font->LegacySize, &fallback);
+			}
+		}
+
+		actionIconFont = atlas->AddFontFromFileTTF((directory / "segmdl2.ttf").string().c_str(), 16.0f);
 	}
 
 	bool BeginWidgetPanel(const char* name, ImVec2 pos, ImVec2 pivot, ImVec2 size, bool layoutUnlocked) {
@@ -90,7 +129,7 @@ namespace WidgetPanel {
 
 		bool& resizeFromEdges = GetIO().ConfigWindowsResizeFromEdges;
 		const bool prevResizeFromEdges = resizeFromEdges;
-		resizeFromEdges = false;
+		resizeFromEdges = layoutUnlocked;
 
 		ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar
 			| ImGuiWindowFlags_NoCollapse
@@ -107,7 +146,8 @@ namespace WidgetPanel {
 	}
 
 	void EndWidgetPanel() {
-		DrawResizeHandle(GetCurrentWindow());
+		DrawResizeHandle(GetCurrentWindow(), true);
+		DrawResizeHandle(GetCurrentWindow(), false);
 
 		End();
 		PopStyleColor(9);
@@ -127,7 +167,7 @@ namespace WidgetPanel {
 		while (*value) {
 			unsigned int codepoint = 0;
 			value += ImTextCharFromUtf8(&codepoint, value, nullptr);
-			const ImFontGlyph* glyph = baked->FindGlyph(static_cast<ImWchar>(codepoint));
+			const ImFontGlyph* glyph = baked->FindGlyph(codepoint);
 
 			if (glyph) {
 				if (glyph->Visible) {
@@ -184,19 +224,23 @@ namespace WidgetPanel {
 
 		const float hideX = right - 34.0f;
 		const float clearWidth = Width("Очистить", regularFont, 15.0f) + 12.0f;
-		const float actionsX = transcript ? (hideX - 6.0f - clearWidth) : hideX;
-
+		const float actionsX = transcript ? hideX - 6.0f - clearWidth : hideX;
 		HandleHeaderDrag(GetCurrentWindow(), pos, actionsX - pos.x);
 
 		drawList->PushClipRect(pos, {actionsX, pos.y + kHeaderHeight}, true);
-		Label({pos.x + 14.0f, pos.y}, kHeaderHeight, title, boldFont, 18.0f, light);
+		const float titleWidth = Width(title, boldFont, 18.0f);
+		const float groupWidth = titleWidth + 8.0f + Width(badge, monoFont, 14.0f);
+		const float titleX = transcript
+								? pos.x + 14.0f
+								: ImMax(pos.x + 14.0f, pos.x + (GetWindowWidth() - groupWidth) * 0.5f);
+		Label({titleX, pos.y}, kHeaderHeight, title, boldFont, 18.0f, light);
 
-		const float badgeX = pos.x + 22.0f + Width(title, boldFont, 18.0f);
-		if (transcript) {
+		const float badgeX = titleX + titleWidth + 8.0f;
+		if (transcript)
 			Badge({badgeX, pos.y + kHeaderItemOffsetY}, badge);
-		} else {
-			Label({badgeX, pos.y}, kHeaderHeight, badge, monoFont, 14.0f, muted);
-		}
+		else
+			Label({badgeX, pos.y}, kHeaderHeight, FitLabel(badge, monoFont, 14.0f, actionsX - badgeX - 4.0f).c_str(),
+				monoFont, 14.0f, muted);
 		drawList->PopClipRect();
 
 		bool clearClicked = false;

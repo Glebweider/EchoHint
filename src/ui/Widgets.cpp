@@ -1,10 +1,23 @@
-﻿#include "Widgets.h"
+#include "ui/Widgets.h"
 #include <cmath>
 #include <cstring>
 
 using namespace ImGui;
 using namespace std;
 
+string FitLabel(const char* value, ImFont* font, float size, float width) {
+	if (font->CalcTextSizeA(size, FLT_MAX, 0.0f, value).x <= width)
+		return value;
+
+	constexpr char kEllipsis[] = "…";
+	const float remaining = width - font->CalcTextSizeA(size, FLT_MAX, 0.0f, kEllipsis).x;
+	if (remaining < 0.0f)
+		return {};
+
+	const char* end = value;
+	font->CalcTextSizeA(size, remaining, 0.0f, value, nullptr, &end);
+	return string(value, end) + kEllipsis;
+}
 
 void DrawArrow(ImVec2 center, ImU32 color, bool open) {
 	ImDrawList* drawing = GetWindowDrawList();
@@ -23,10 +36,7 @@ void DrawArrow(ImVec2 center, ImU32 color, bool open) {
 
 void DrawToolbarIcon(ToolbarIcon icon, ImVec2 start, ImU32 color) {
 	ImDrawList* drawing = GetWindowDrawList();
-	auto point = [start](float x, float y) {
-		return ImVec2(start.x + x, start.y + y);
-	};
-
+	auto point = [start](float x, float y) { return ImVec2(start.x + x, start.y + y); };
 	auto line = [&](float x1, float y1, float x2, float y2) {
 		drawing->AddLine(point(x1, y1), point(x2, y2), color, 1.2f);
 	};
@@ -41,13 +51,11 @@ void DrawToolbarIcon(ToolbarIcon icon, ImVec2 start, ImU32 color) {
 			line(4, 11, 1, 11);
 			line(1, 11, 1, 8);
 			break;
-
 		case ToolbarIcon::Transcript: drawing->AddRect(point(0.5f, 1), point(11.5f, 8.5f), color, 2);
 			line(3, 8.5f, 3, 11);
 			line(3, 11, 6, 8.5f);
 			line(3, 4, 8, 4);
 			break;
-
 		case ToolbarIcon::Answers: line(7, 0.5f, 1.5f, 7);
 			line(1.5f, 7, 5.5f, 7);
 			line(5.5f, 7, 4.5f, 11.5f);
@@ -55,7 +63,6 @@ void DrawToolbarIcon(ToolbarIcon icon, ImVec2 start, ImU32 color) {
 			line(11, 4.5f, 6.5f, 4.5f);
 			line(6.5f, 4.5f, 7, 0.5f);
 			break;
-
 		case ToolbarIcon::Document: line(2, 1, 7, 1);
 			line(7, 1, 10, 4);
 			line(10, 4, 10, 11);
@@ -65,7 +72,6 @@ void DrawToolbarIcon(ToolbarIcon icon, ImVec2 start, ImU32 color) {
 			line(7, 4, 10, 4);
 			line(4, 7, 8, 7);
 			break;
-
 		case ToolbarIcon::Download: line(6, 1, 6, 7);
 			line(3, 4.5f, 6, 7.5f);
 			line(6, 7.5f, 9, 4.5f);
@@ -73,7 +79,6 @@ void DrawToolbarIcon(ToolbarIcon icon, ImVec2 start, ImU32 color) {
 			line(1, 10.5f, 11, 10.5f);
 			line(11, 10.5f, 11, 8);
 			break;
-
 		case ToolbarIcon::Settings: drawing->AddCircle(point(6, 6), 3.8f, color, 12, 1.2f);
 			drawing->AddCircle(point(6, 6), 1.3f, color, 10);
 			line(6, 0, 6, 2);
@@ -85,7 +90,6 @@ void DrawToolbarIcon(ToolbarIcon icon, ImVec2 start, ImU32 color) {
 			line(2, 10, 3.3f, 8.7f);
 			line(8.7f, 3.3f, 10, 2);
 			break;
-
 		case ToolbarIcon::Hide: line(0.5f, 6, 3, 3.5f);
 			line(3, 3.5f, 6, 2.5f);
 			line(6, 2.5f, 9, 3.5f);
@@ -96,26 +100,26 @@ void DrawToolbarIcon(ToolbarIcon icon, ImVec2 start, ImU32 color) {
 			line(3, 8.5f, 0.5f, 6);
 			line(1, 1, 11, 11);
 			break;
-
 		case ToolbarIcon::None: break;
 	}
 }
 
 bool DrawToolbarButton(const char* label, ToolbarIcon icon, ToolbarStyle style, ToolbarMark mark) {
 	const float height = (style != ToolbarStyle::Gray) ? 30.0f : 20.0f;
-	constexpr float padding = 12.0f;
+	constexpr float kPadding = 12.0f;
 	const float iconSize = (icon != ToolbarIcon::None) ? 12.0f : 0.0f;
 	const float gap = (icon != ToolbarIcon::None) ? 7.0f : 0.0f;
-	constexpr float fontSize = 16.5f;
+	constexpr float kFontSize = 16.5f;
 
 	ImFont* font = GetFont();
-	const ImVec2 textSize = font->CalcTextSizeA(fontSize, 10000.0f, 0, label);
+	const ImVec2 textSize = font->CalcTextSizeA(kFontSize, 10000.0f, 0.0f, label);
 	const float markGap = (mark == ToolbarMark::None) ? 0.0f : 6.0f;
 	const float markWidth = (mark == ToolbarMark::None) ? 0.0f : 8.0f;
-	const float width = std::round(padding + iconSize + gap + textSize.x + markGap + markWidth + padding);
+	const float width = round(kPadding + iconSize + gap + textSize.x + markGap + markWidth + kPadding);
 
 	const bool clicked = InvisibleButton(label, {width, height});
 	RegisterInputItem();
+
 	const bool hovered = IsItemHovered();
 	const ImVec2 start = GetItemRectMin();
 	const ImVec2 end = GetItemRectMax();
@@ -157,18 +161,18 @@ bool DrawToolbarButton(const char* label, ToolbarIcon icon, ToolbarStyle style, 
 	if ((border >> 24) != 0)
 		drawing->AddRect(start, end, border, 11.0f);
 
-	const float iconX = std::round(start.x + padding);
-	const float iconY = std::round(centerY - iconSize * 0.5f);
+	const float iconX = round(start.x + kPadding);
+	const float iconY = round(centerY - iconSize * 0.5f);
 	DrawToolbarIcon(icon, {iconX, iconY}, textColor);
 
-	const float textX = std::round(start.x + padding + iconSize + gap);
-	const float textY = std::round(centerY - textSize.y * 0.5f) - 1.0f;
-	drawing->AddText(font, fontSize, {textX, textY}, textColor, label);
+	const float textX = round(start.x + kPadding + iconSize + gap);
+	const float textY = round(centerY - textSize.y * 0.5f) - 1.0f;
+	drawing->AddText(font, kFontSize, {textX, textY}, textColor, label);
 
-	const ImVec2 markCenter = {std::round(end.x - padding - markWidth * 0.5f), std::round(centerY)};
-	if (mark == ToolbarMark::Arrow)
+	const ImVec2 markCenter = {round(end.x - kPadding - markWidth * 0.5f), round(centerY)};
+	if (mark == ToolbarMark::Arrow) {
 		DrawArrow(markCenter, textColor, false);
-	else if (mark == ToolbarMark::BlueDot || mark == ToolbarMark::YellowDot) {
+	} else if (mark == ToolbarMark::BlueDot || mark == ToolbarMark::YellowDot) {
 		const ImU32 dotColor = (mark == ToolbarMark::BlueDot)
 									? IM_COL32(43, 135, 171, 255)
 									: IM_COL32(250, 194, 38, 255);
@@ -205,7 +209,7 @@ void DrawMessage(const char* id, const char* text) {
 	PushStyleVar(ImGuiStyleVar_FramePadding, {0, 0});
 	PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
 	PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
-	InputTextMultiline(id, const_cast<char*>(text), std::strlen(text) + 1,
+	InputTextMultiline(id, const_cast<char*>(text), strlen(text) + 1,
 						{ImMin(width, size.x + 1), size.y + 1},
 						ImGuiInputTextFlags_ReadOnly | ImGuiInputTextFlags_WordWrap);
 	PopStyleColor();
